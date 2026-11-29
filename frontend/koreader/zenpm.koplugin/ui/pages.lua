@@ -40,7 +40,7 @@ local function readerbackdrop_rows(view, visible)
     local readerbackdrop = state.readerbackdrop or {}
     local category = state.current_category or {}
     local source = state.current_repo or {}
-    local active = state.page == "category_details"
+    local active = state.page == "category_details" and readerbackdrop.enabled
             and (category.id == "screensavers" or category.id == "wallpapers")
         or state.page == "source_details" and source.name == Constants.REPO_READERBACKDROP_NAME
     local page = tonumber(readerbackdrop.page) or 1

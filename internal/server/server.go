@@ -684,6 +684,8 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 		trust := "trusted"
 		if repo.IsKindleForgeRepo(body.Name, body.URL) {
 			log.Infof("Repo %s: KindleForge registry — trust=%s", body.Name, trust)
+		} else if repo.IsReaderBackdropRepo(body.Name, body.URL) {
+			log.Infof("Repo %s: ReaderBackdrop API — trust=%s", body.Name, trust)
 		} else {
 			// Auto-detect trust via manifest.json.sig signature.
 			var sigErr error

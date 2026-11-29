@@ -517,7 +517,7 @@ function Cards.category(view, bb, category, x, y, w, opts)
         radius = false,
         divider = true,
         top_divider = opts.top_divider,
-        callback = function() view.app:show_category_details(category.id) end,
+        callback = function() view.app:open_category(category.id) end,
         hit_id = "category:" .. tostring(category.id),
         focus = opts.focus,
     })

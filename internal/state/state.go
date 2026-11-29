@@ -211,10 +211,9 @@ func seedReposDB(s *State) error {
 		return nil
 	}
 
-	// Default repos seeded on first run.
+	// Default repos seeded on first run. ReaderBackdrop is opt-in.
 	defaults := []RepoEntry{
 		{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true},
-		{Name: DefaultReaderBackdropRepoName, URL: DefaultReaderBackdropRepoURL, Priority: 20, Trust: "trusted", Default: true},
 	}
 
 	// Allow override via env var for custom setups.
@@ -235,7 +234,7 @@ func reconcileDefaultRepos(s *State) error {
 	}
 	changed := false
 	hasZenLabs := false
-	hasReaderBackdrop := false
+	demotedReaderBackdrop := false
 
 	filtered := repos[:0]
 	for i := range repos {
@@ -249,16 +248,11 @@ func reconcileDefaultRepos(s *State) error {
 				changed = true
 			}
 		}
-		if IsReaderBackdropRepo(repos[i].Name, repos[i].URL) {
-			hasReaderBackdrop = true
-			if repos[i].Name != DefaultReaderBackdropRepoName || repos[i].URL != DefaultReaderBackdropRepoURL || repos[i].Priority != 20 || repos[i].Trust != "trusted" || !repos[i].Default {
-				repos[i].Name = DefaultReaderBackdropRepoName
-				repos[i].URL = DefaultReaderBackdropRepoURL
-				repos[i].Priority = 20
-				repos[i].Trust = "trusted"
-				repos[i].Default = true
-				changed = true
-			}
+		if IsReaderBackdropRepo(repos[i].Name, repos[i].URL) && repos[i].Default {
+			// ReaderBackdrop used to be an automatic default. Installs that have
+			// it keep it, as an ordinary source the user can now remove.
+			repos[i].Default = false
+			demotedReaderBackdrop = true
 		}
 		if IsKindleForgeRepo(repos[i].Name, repos[i].URL) {
 			// KindleForge used to be an automatic default. Remove that legacy
@@ -276,19 +270,46 @@ func reconcileDefaultRepos(s *State) error {
 		repos = append([]RepoEntry{{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true}}, repos...)
 		changed = true
 	}
-	if !hasReaderBackdrop {
-		repos = append(repos, RepoEntry{Name: DefaultReaderBackdropRepoName, URL: DefaultReaderBackdropRepoURL, Priority: 20, Trust: "trusted", Default: true})
-		changed = true
-	}
-	if !changed {
+	if !changed && !demotedReaderBackdrop {
 		return nil
 	}
 	if err := s.WriteRepos(repos); err != nil {
 		return err
 	}
+	if !changed {
+		// Only the flag moved: every catalog entry is still valid.
+		return nil
+	}
 	_ = s.WriteCatalog(nil)
 	s.SeededRepoURL = DefaultZenLabsRepoURL
 	return nil
+}
+
+// PruneReaderBackdropCatalog drops cached ReaderBackdrop entries once the
+// source is gone. Installed images stay: uninstalling needs their entry.
+func (s *State) PruneReaderBackdropCatalog() error {
+	catalog, err := s.ReadCatalog()
+	if err != nil {
+		return err
+	}
+	installed, err := s.ReadInstalled()
+	if err != nil {
+		return err
+	}
+	installedSet := make(map[string]bool, len(installed))
+	for _, entry := range installed {
+		installedSet[entry.ID] = true
+	}
+	kept := catalog[:0]
+	for _, entry := range catalog {
+		if !IsReaderBackdropRepo(entry.Repo, "") || installedSet[entry.ID] {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) == len(catalog) {
+		return nil
+	}
+	return s.WriteCatalog(kept)
 }
 
 // AllowsKindleWAF reports whether the Kindle WAF and KindleForge are available

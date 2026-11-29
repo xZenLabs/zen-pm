@@ -231,6 +231,116 @@ func TestRefreshKeepsLoadedReaderBackdropEntries(t *testing.T) {
 	}
 }
 
+func TestReaderBackdropIsOptInAndRemovable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"repo":{"name":"Custom"},"packages":[]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(st)
+	// A lookalike name must not earn trust for another host.
+	if err := m.Add("readerbackdrop", "https://example.com/images", UserAddedPriority, "trusted"); err != nil {
+		t.Fatal(err)
+	}
+	repos, err := m.List()
+	if err != nil || len(repos) != 2 || repos[1].Name != state.DefaultReaderBackdropRepoName ||
+		repos[1].URL != state.DefaultReaderBackdropRepoURL || repos[1].Default {
+		t.Fatalf("repos after opting in = %#v, %v", repos, err)
+	}
+
+	cached := []state.CatalogEntry{
+		{ID: "readerbackdrop-installed", Repo: "ReaderBackdrop", Platforms: []string{"koreader"}},
+		{ID: "readerbackdrop-loaded", Repo: "ReaderBackdrop", Platforms: []string{"koreader"}},
+		{ID: "custom", Repo: "Custom", Platforms: []string{"koreader"}},
+	}
+	if err := st.WriteCatalog(cached); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendInstalled(state.InstalledEntry{ID: "readerbackdrop-installed", Repo: "ReaderBackdrop"}); err != nil {
+		t.Fatal(err)
+	}
+	catalogIDs := func() map[string]bool {
+		t.Helper()
+		catalog, err := st.ReadCatalog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make(map[string]bool, len(catalog))
+		for _, entry := range catalog {
+			ids[entry.ID] = true
+		}
+		return ids
+	}
+	if err := m.Remove(state.DefaultReaderBackdropRepoName); err != nil {
+		t.Fatal(err)
+	}
+	if ids := catalogIDs(); len(ids) != 2 || !ids["readerbackdrop-installed"] || !ids["custom"] {
+		t.Fatalf("catalog after removing ReaderBackdrop = %#v", ids)
+	}
+
+	// A refresh without the source must not bring loaded pages back.
+	if err := st.WriteRepos([]state.RepoEntry{{Name: "Custom", URL: srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog(cached); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if ids := catalogIDs(); len(ids) != 1 || !ids["readerbackdrop-installed"] {
+		t.Fatalf("catalog after refreshing without ReaderBackdrop = %#v", ids)
+	}
+}
+
+func TestRefreshKeepsReaderBackdropAddedMeanwhile(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	finishRefresh := make(chan struct{})
+	custom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(refreshStarted)
+		<-finishRefresh
+		_, _ = fmt.Fprint(w, `{"repo":{"name":"Custom"},"packages":[]}`)
+	}))
+	defer custom.Close()
+	images := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"images":[{"id":"loaded","title":"Loaded"}]}`)
+	}))
+	defer images.Close()
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteRepos([]state.RepoEntry{{Name: "Custom", URL: custom.URL}}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(st)
+	refreshDone := make(chan error, 1)
+	go func() { refreshDone <- m.Refresh() }()
+	<-refreshStarted
+	// The user opts in and opens the category before the refresh finishes.
+	if err := st.WriteRepos([]state.RepoEntry{{Name: "Custom", URL: custom.URL}, {Name: "ReaderBackdrop", URL: images.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, loadErr := m.LoadReaderBackdropPage(1, "", "", "", "")
+	close(finishRefresh)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if err := <-refreshDone; err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := st.ReadCatalog()
+	if err != nil || len(catalog) != 1 || catalog[0].ID != "readerbackdrop-loaded" {
+		t.Fatalf("catalog after refresh = %#v, %v", catalog, err)
+	}
+}
+
 func TestRefreshPartialAndEmptyCatalogs(t *testing.T) {
 	t.Setenv("ZENPM_HOME", t.TempDir())
 	st, err := state.Init("host")

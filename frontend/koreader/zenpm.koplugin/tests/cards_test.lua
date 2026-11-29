@@ -118,6 +118,7 @@ package.preload["ui/theme"] = function()
         end,
         scale = function(value) return value end,
         font_scale = function(value) return value end,
+        font_from_px = function(px) return "px:" .. px end,
     }
 end
 package.preload["zenpm_util"] = function()
@@ -472,7 +473,7 @@ local screensaver_view = {
         state = {
             page = "category_details",
             current_category = { id = "wallpapers" },
-            readerbackdrop = { page = 1, total_pages = 44 },
+            readerbackdrop = { enabled = true, page = 1, total_pages = 44 },
         },
         package_disabled = function() return false end,
         package_icon_file = function()
@@ -489,7 +490,13 @@ assert(table.concat(painted_text, "\n"):find("24 of 10 loaded", 1, true))
 assert(rendered_screensavers == 24)
 hit_callbacks["readerbackdrop-load-more"]()
 assert(load_more_calls == 1)
-screensaver_view.app.state.readerbackdrop = { page = 1, total_pages = 1, package_ids = {} }
+screensaver_view.app.state.readerbackdrop = { enabled = true, page = 1, total_pages = 1, package_ids = {} }
+rendered_screensavers = 0
+painted_text = {}
+Pages.packages_page(screensaver_view, {}, 0, 0, 300, 300, 0, "Screensavers", "category", screensavers, {}, "")
+assert(rendered_screensavers == 50 and not table.concat(painted_text, "\n"):find("Load more", 1, true))
+-- Without the ReaderBackdrop source the category is an ordinary package list.
+screensaver_view.app.state.readerbackdrop = { enabled = false, page = 1, total_pages = 44 }
 rendered_screensavers = 0
 painted_text = {}
 Pages.packages_page(screensaver_view, {}, 0, 0, 300, 300, 0, "Screensavers", "category", screensavers, {}, "")
@@ -747,6 +754,13 @@ Header.draw(image_browser_view, {}, 0, 0, 600)
 assert(not hit_callbacks["readerbackdrop-collections"] and not focus_boxes["readerbackdrop-collections"])
 assert(not hit_callbacks["readerbackdrop-categories"])
 assert(hit_callbacks["sort:category"] and hit_callbacks["search:category"])
+image_browser_view.app.state.current_category.id = "screensavers"
+image_browser_view.app.state.readerbackdrop.enabled = false
+hit_callbacks, hit_boxes, focus_boxes = {}, {}, {}
+Header.draw(image_browser_view, {}, 0, 0, 600)
+assert(not hit_callbacks["readerbackdrop-collections"] and not hit_callbacks["readerbackdrop-categories"],
+    "collections and tags come from ReaderBackdrop")
+assert(hit_callbacks["sort:category"] and hit_callbacks["search:category"])
 
 local selected_group
 local group_list_view = { app = {
@@ -858,7 +872,7 @@ do
         Theme.button_bg, Theme.button_text = accent, foreground
         local labels = {}
         P.center_text_box = function(_, label, x, y, _w, _h, _role, opts)
-            labels[label] = { x = x, y = y, color = opts.color }
+            labels[label] = { x = x, y = y, color = opts.color, face = opts.face }
         end
         P.vcenter_text = function(_, label, _x, _y, _w, _h, _role, opts)
             assert(opts.color == foreground)
@@ -897,6 +911,13 @@ do
         assert(painted_rects[#painted_rects].color == accent, "active tabs must use the accent")
         assert(painted_boxes[#painted_boxes].opts.background == accent, "badges must use the accent")
         assert(labels["1"].color == foreground)
+        assert(labels["1"].face == nil, "single digits keep the role face")
+        require("ui/font").getFace = function(_self, _name, size) return size end
+        require("ui/nav").draw({ app = {
+            state = { active_tab = "home" },
+            installed_update_count = function() return 12 end,
+        } }, {}, 0, 0, 300, 78)
+        assert(labels["12"].face == "px:12", "two digits fit half the badge, converted from pixels for getFace")
         require("ui/images").custom_icon = function(name)
             return name == "more_vertical" and "/custom/more_vertical.svg" or nil
         end

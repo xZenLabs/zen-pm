@@ -43,6 +43,10 @@ func (m *Manager) Add(name, url string, priority int, trust string) error {
 	if IsKindleForgeRepo(name, url) && !m.st.AllowsKindleWAF() {
 		return errors.New("KindleForge is only available on compatible Kindle devices")
 	}
+	if IsReaderBackdropRepo(name, url) {
+		// Callers trust this source without a signature, so pin it to the real site.
+		name, url = state.DefaultReaderBackdropRepoName, state.DefaultReaderBackdropRepoURL
+	}
 	repos, err := m.st.ReadRepos()
 	if err != nil {
 		return err
@@ -79,7 +83,16 @@ func (m *Manager) Remove(name string) error {
 	if !found {
 		return fmt.Errorf("repo %q not found", name)
 	}
-	return m.st.WriteRepos(out)
+	if err := m.st.WriteRepos(out); err != nil {
+		return err
+	}
+	if IsReaderBackdropRepo(name, "") {
+		// Loaded pages would otherwise outlive the source until the next refresh.
+		m.catalogMu.Lock()
+		defer m.catalogMu.Unlock()
+		return m.st.PruneReaderBackdropCatalog()
+	}
+	return nil
 }
 
 func (m *Manager) Refresh() error {
@@ -132,8 +145,11 @@ func (m *Manager) Refresh() error {
 	for _, entry := range all {
 		present[entry.ID] = true
 	}
+	// Checked under the lock: the source can be added, and a page loaded, while
+	// the fetches above run.
+	_, sourceErr := m.readerBackdropSource()
 	for _, entry := range latest {
-		if entry != nil && IsReaderBackdropRepo(entry.Repo, "") && !present[entry.ID] {
+		if sourceErr == nil && entry != nil && IsReaderBackdropRepo(entry.Repo, "") && !present[entry.ID] {
 			all = append(all, entry)
 			present[entry.ID] = true
 		}

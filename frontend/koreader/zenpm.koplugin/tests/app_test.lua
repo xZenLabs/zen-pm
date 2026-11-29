@@ -154,6 +154,7 @@ package.preload["models"] = function()
         visible_installed_packages = models.visible_installed_packages,
         filter_packages_by_category = models.filter_packages_by_category,
         packages_in_category = models.packages_in_category,
+        package_in_category = models.package_in_category,
         filter_packages_by_tag = models.filter_packages_by_tag,
         has_release_notes = function(pkg, allow_prerelease)
             if allow_prerelease and pkg.prerelease_notes_url then return true end
@@ -3152,6 +3153,129 @@ local detection_app = {
 assert(App.detect_repo_name(detection_app, "https://www.readerbackdrop.com/") == "ReaderBackdrop")
 assert(App.detect_repo_name(detection_app, "https://readerbackdrop.com") == "ReaderBackdrop")
 assert(detection_requests == 0)
+
+do (function()
+    -- ReaderBackdrop is opt-in: an image category without a source offers to add one.
+    local repos = { { name = "ZenLabs" } }
+    local repo_requests = 0
+    local opened, added, on_custom_added, refreshes = {}, {}, nil, 0
+    local image_app = {
+        state = {
+            repos = {},
+            packages = {
+                { id = "reader", category = "utility", repo = "ZenLabs" },
+                { id = "readerbackdrop-kept", category = "wallpapers", repo = "ReaderBackdrop", installed = true },
+            },
+            readerbackdrop = { enabled = false },
+        },
+        client = {
+            list_repos = function()
+                repo_requests = repo_requests + 1
+                return true, repos
+            end,
+            add_repo = function(_, name, url)
+                table.insert(added, { name = name, url = url })
+                if added.error then return false, added.error end
+                repos = { { name = "ZenLabs" }, { name = "ReaderBackdrop" } }
+                return true
+            end,
+        },
+        load_repos = App.load_repos,
+        has_readerbackdrop = App.has_readerbackdrop,
+        has_image_source = App.has_image_source,
+        open_category = App.open_category,
+        prompt_image_source = App.prompt_image_source,
+        add_readerbackdrop = App.add_readerbackdrop,
+        prompt_add_source = function(_, on_added) on_custom_added = on_added end,
+        refresh_repos = function() refreshes = refreshes + 1 end,
+        show_category_details = function(_, id) table.insert(opened, id) end,
+    }
+    assert(not image_app:has_readerbackdrop(), "an image left installed must not enable the source")
+    assert(repo_requests == 1 and #image_app.state.repos == 1)
+
+    modal_title, modal_rows = nil, nil
+    image_app:open_category("utility")
+    assert(opened[1] == "utility" and modal_title == nil, "other categories open directly")
+
+    image_app:open_category("wallpapers")
+    assert(#opened == 1 and modal_title == "Add a source to browse wallpapers.")
+    assert(#modal_rows == 2 and modal_rows[1].text == "Add ReaderBackdrop"
+        and modal_rows[2].text == "Add custom repository")
+    assert(not modal_options or modal_options.show_cancel ~= false, "the prompt must be dismissible")
+    modal_rows[2].callback()
+    assert(on_custom_added and #added == 0)
+    on_custom_added()
+    assert(refreshes == 1 and #opened == 1, "a source without wallpapers leaves the category closed")
+    table.insert(image_app.state.packages, { id = "custom-wallpaper", category = "wallpapers", repo = "Custom" })
+    on_custom_added()
+    assert(refreshes == 2 and opened[2] == "wallpapers", "the category opens once the catalog lists images")
+    table.remove(image_app.state.packages)
+    table.remove(opened)
+
+    image_app:open_category("screensavers")
+    assert(modal_title == "Add a source to browse screensavers.")
+    added.error = "offline"
+    modal_message = nil
+    modal_rows[1].callback()
+    assert(modal_message == "Could not add source: offline" and #opened == 1)
+    assert(not image_app:has_readerbackdrop())
+
+    added.error = nil
+    modal_rows[1].callback()
+    assert(added[2].name == "ReaderBackdrop" and added[2].url == "https://www.readerbackdrop.com")
+    assert(opened[2] == "screensavers", "the category opens once the source is added")
+    assert(image_app:has_readerbackdrop(), "the cached source list must be reloaded after adding")
+
+    modal_title = nil
+    image_app:open_category("wallpapers")
+    assert(opened[3] == "wallpapers" and modal_title == nil)
+
+    -- A custom repository that ships images is a source for its own category only.
+    repos = { { name = "ZenLabs" }, { name = "Custom" } }
+    image_app.state.repos = {}
+    image_app.state.readerbackdrop = { enabled = false }
+    table.insert(image_app.state.packages, { id = "custom-wallpaper", category = "wallpapers", repo = "Custom" })
+    image_app:open_category("wallpapers")
+    assert(opened[4] == "wallpapers" and modal_title == nil)
+    image_app:open_category("screensavers")
+    assert(#opened == 4 and modal_title == "Add a source to browse screensavers.")
+end)() end
+
+do (function()
+    -- Removing a source must drop what was cached from it.
+    local Modals = require("ui/modals")
+    local confirm = Modals.confirm
+    Modals.confirm = function(_, _, callback) callback() end
+    local shown = 0
+    local removal_app = {
+        state = {
+            repos = { { name = "ZenLabs" }, { name = "ReaderBackdrop" } },
+            packages = { { id = "readerbackdrop-loaded", repo = "ReaderBackdrop" } },
+            readerbackdrop = { enabled = true, tag = "quote" },
+        },
+        client = { remove_repo = function() return true end },
+        show_sources = function() shown = shown + 1 end,
+    }
+    App.confirm_remove_source(removal_app, "ReaderBackdrop")
+    assert(shown == 1 and #removal_app.state.repos == 0 and #removal_app.state.packages == 0)
+    assert(not removal_app.state.readerbackdrop.enabled and removal_app.state.readerbackdrop.tag == "")
+    removal_app.state.packages = { { id = "reader" } }
+    App.confirm_remove_source(removal_app, "Custom")
+    assert(#removal_app.state.packages == 1, "other sources keep the loaded packages")
+
+    local add_app = {
+        state = { repos = { { name = "ZenLabs" } } },
+        client = { add_repo = function() return true end },
+        detect_repo_name = function() return "Custom" end,
+        show_sources = function() shown = shown + 1 end,
+    }
+    App.add_source(add_app, "https://example.com/repo")
+    assert(shown == 3 and #add_app.state.repos == 0, "the source list must be reloaded after adding")
+    local added_callbacks = 0
+    App.add_source(add_app, "https://example.com/repo", function() added_callbacks = added_callbacks + 1 end)
+    assert(shown == 3 and added_callbacks == 1, "a caller's follow-up replaces the sources page")
+    Modals.confirm = confirm
+end)() end
 
 local icon_pack = {
     id = "solar", name = "Solar", category = "iconpacks", platforms = { "koreader" },

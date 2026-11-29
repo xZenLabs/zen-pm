@@ -26,6 +26,10 @@ local App = {}
 -- Status probes run on KOReader's UI thread and retry on the next poll.
 local PACKAGE_POLL_TIMEOUT = { block = 1, total = 1 }
 
+local function new_readerbackdrop_state()
+    return { enabled = false, page = 1, query = "", tag = "", loaded_tag = "", loading = false }
+end
+
 local function content_load_error_code(status_code, detail)
     local error_code = tonumber(status_code)
     for code in tostring(detail or ""):gmatch("HTTP%s+(%d%d%d)") do
@@ -189,7 +193,7 @@ function App:new(plugin)
             visible_categories = {},
             category_packages = {},
             repos = {},
-            readerbackdrop = { enabled = false, page = 1, query = "", tag = "", loaded_tag = "", loading = false },
+            readerbackdrop = new_readerbackdrop_state(),
             readme_cache = {},
             release_notes_cache = {},
             current_package = nil,
@@ -2591,19 +2595,71 @@ function App:has_readerbackdrop()
     local state = self.state.readerbackdrop or {}
     self.state.readerbackdrop = state
     if state.enabled then return true end
-    for _, repo in ipairs(self.state.repos or {}) do
+    -- Installed images outlive the source, so only a configured source counts.
+    local _ok, repos = self:load_repos()
+    for _, repo in ipairs(repos or {}) do
         if repo.name == Constants.REPO_READERBACKDROP_NAME then
             state.enabled = true
             return true
         end
     end
+    return false
+end
+
+function App:has_image_source(category_id)
+    if self:has_readerbackdrop() then return true end
+    local category = Models.category_for_id(category_id)
     for _, pkg in ipairs(self.state.packages or {}) do
-        if pkg.repo == Constants.REPO_READERBACKDROP_NAME then
-            state.enabled = true
+        if pkg.repo ~= Constants.REPO_READERBACKDROP_NAME and Models.package_in_category(pkg, category) then
             return true
         end
     end
     return false
+end
+
+function App:open_category(category_id)
+    if (category_id == "screensavers" or category_id == "wallpapers")
+            and not self:has_image_source(category_id) then
+        self:prompt_image_source(category_id)
+        return
+    end
+    self:show_category_details(category_id)
+end
+
+function App:prompt_image_source(category_id)
+    Modals.actions(category_id == "wallpapers" and _("Add a source to browse wallpapers.")
+            or _("Add a source to browse screensavers."), {
+        {
+            text = _("Add ReaderBackdrop"),
+            callback = function() self:add_readerbackdrop(category_id) end,
+        },
+        {
+            text = _("Add custom repository"),
+            callback = function()
+                self:prompt_add_source(function()
+                    -- A new source lists no packages until the catalog is refreshed.
+                    self:refresh_repos()
+                    if self:has_image_source(category_id) then
+                        self:show_category_details(category_id)
+                    end
+                end)
+            end,
+        },
+    })
+end
+
+function App:add_readerbackdrop(category_id)
+    Modals.status(_("Adding ReaderBackdrop..."))
+    UIManager:forceRePaint()
+    local ok, err = self.client:add_repo(
+        Constants.REPO_READERBACKDROP_NAME, Constants.REPO_READERBACKDROP_URL)
+    Modals.close_status()
+    if not ok then
+        Modals.info(_("Could not add source: ") .. tostring(err))
+        return
+    end
+    self.state.repos = {}
+    self:show_category_details(category_id)
 end
 
 local function readerbackdrop_tag(state)
@@ -3521,13 +3577,13 @@ function App:prompt_filter(kind)
     end)
 end
 
-function App:prompt_add_source()
+function App:prompt_add_source(on_added)
     Modals.input(_("Add Source"), "", "https://example.com/repo", _("Add"), function(url)
-        self:add_source(Util.trim(url))
+        self:add_source(Util.trim(url), on_added)
     end)
 end
 
-function App:add_source(url)
+function App:add_source(url, on_added)
     if url == "" then
         Modals.info(_("Please enter a URL."))
         return
@@ -3540,7 +3596,12 @@ function App:add_source(url)
     end
     local ok, data = self.client:add_repo(name, url)
     if ok then
-        self:show_sources()
+        self.state.repos = {}
+        if on_added then
+            on_added()
+        else
+            self:show_sources()
+        end
     else
         Modals.info(_("Could not add source: ") .. tostring(data))
     end
@@ -3576,6 +3637,12 @@ function App:confirm_remove_source(name)
     Modals.confirm(_("Remove source ") .. I18n.dynamic_or(name, _("Source")) .. "?", _("Remove"), function()
         local ok, data = self.client:remove_repo(name)
         if ok then
+            self.state.repos = {}
+            if name == Constants.REPO_READERBACKDROP_NAME then
+                -- The backend drops its loaded images along with the source.
+                self.state.packages = {}
+                self.state.readerbackdrop = new_readerbackdrop_state()
+            end
             self:show_sources()
         else
             Modals.info(_("Could not remove source: ") .. tostring(data))
@@ -4353,7 +4420,7 @@ function App:refresh_repos()
 
     self.state.readme_cache = {}
     self.state.release_notes_cache = {}
-    self.state.readerbackdrop = { enabled = false, page = 1, query = "", tag = "", loaded_tag = "", loading = false }
+    self.state.readerbackdrop = new_readerbackdrop_state()
     self.image_files = {}
     Images.invalidate_cache()
     local found, packages = self:load_packages(false, true)

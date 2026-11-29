@@ -130,7 +130,7 @@ func runRepo(repos *repo.Manager, args []string) {
 		// Priority and trust are backend-determined.
 		priority := repo.UserAddedPriority
 		trust := "trusted"
-		if !repo.IsKindleForgeRepo(args[1], args[2]) {
+		if !repo.IsKindleForgeRepo(args[1], args[2]) && !repo.IsReaderBackdropRepo(args[1], args[2]) {
 			var sigErr error
 			trust, sigErr = repo.VerifyRepoSignature(args[2])
 			if sigErr != nil {

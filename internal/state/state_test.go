@@ -101,8 +101,8 @@ func TestInitUsesConfiguredZenLabsRepoURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repos) != 2 || repos[0].Name != DefaultZenLabsRepoName || repos[0].URL != "http://localhost:8000" || !hasRepo(repos, DefaultReaderBackdropRepoName) {
-		t.Fatalf("repos = %#v, want local ZenLabs and ReaderBackdrop repos", repos)
+	if len(repos) != 1 || repos[0].Name != DefaultZenLabsRepoName || repos[0].URL != "http://localhost:8000" {
+		t.Fatalf("repos = %#v, want only the local ZenLabs repo", repos)
 	}
 }
 
@@ -131,8 +131,8 @@ func TestSQLiteStoreSeedsApplicableDefaultsAndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repos) != 2 || !hasRepo(repos, DefaultZenLabsRepoName) || !hasRepo(repos, DefaultReaderBackdropRepoName) || hasRepo(repos, DefaultKindleForgeRepoName) {
-		t.Fatalf("repos = %#v", repos)
+	if len(repos) != 1 || !hasRepo(repos, DefaultZenLabsRepoName) {
+		t.Fatalf("repos = %#v, want only ZenLabs seeded", repos)
 	}
 	if err := st.AppendInstalled(InstalledEntry{ID: "pkg", Version: "1.0.0", Repo: "repo", LauncherAddPending: true, UpdateIgnored: true}); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestReconcileDefaultReposDoesNotAddKindleForge(t *testing.T) {
 		t.Fatal(err)
 	}
 	repos, err := st.ReadRepos()
-	if err != nil || !hasRepo(repos, DefaultReaderBackdropRepoName) || hasRepo(repos, DefaultKindleForgeRepoName) {
+	if err != nil || hasRepo(repos, DefaultReaderBackdropRepoName) || hasRepo(repos, DefaultKindleForgeRepoName) {
 		t.Fatalf("supported repos = %#v, %v", repos, err)
 	}
 
@@ -269,6 +269,52 @@ func TestReconcileDefaultReposDoesNotAddKindleForge(t *testing.T) {
 	repos, err = st.ReadRepos()
 	if err != nil || hasRepo(repos, DefaultKindleForgeRepoName) {
 		t.Fatalf("unsupported repos = %#v, %v", repos, err)
+	}
+}
+
+func TestReconcileDefaultReposKeepsExistingReaderBackdropRemovable(t *testing.T) {
+	t.Setenv("ZENPM_HOME", filepath.Join(t.TempDir(), "ZenPM"))
+	st, err := Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zenLabs := RepoEntry{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true}
+	legacy := RepoEntry{Name: DefaultReaderBackdropRepoName, URL: DefaultReaderBackdropRepoURL, Priority: 20, Trust: "trusted", Default: true}
+	if err := st.WriteRepos([]RepoEntry{zenLabs, legacy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]CatalogEntry{
+		{ID: "reader", Repo: DefaultZenLabsRepoName},
+		{ID: "readerbackdrop-loaded", Repo: DefaultReaderBackdropRepoName, Category: "wallpapers"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.SeededRepoURL = ""
+	if err := reconcileDefaultRepos(st); err != nil {
+		t.Fatal(err)
+	}
+	// An install that already had the source keeps it, but may now remove it.
+	kept := legacy
+	kept.Default = false
+	repos, err := st.ReadRepos()
+	if err != nil || len(repos) != 2 || repos[0] != zenLabs || repos[1] != kept {
+		t.Fatalf("repos after an update = %#v, %v", repos, err)
+	}
+	// Loaded pages and installed images must survive the update.
+	catalog, err := st.ReadCatalog()
+	if err != nil || len(catalog) != 2 || st.SeededRepoURL != "" {
+		t.Fatalf("catalog after an update = %#v, %v, reseeded %q", catalog, err, st.SeededRepoURL)
+	}
+
+	if err := st.WriteRepos([]RepoEntry{zenLabs}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileDefaultRepos(st); err != nil {
+		t.Fatal(err)
+	}
+	repos, err = st.ReadRepos()
+	if err != nil || len(repos) != 1 || hasRepo(repos, DefaultReaderBackdropRepoName) {
+		t.Fatalf("repos after the user removed it = %#v, %v", repos, err)
 	}
 }
 

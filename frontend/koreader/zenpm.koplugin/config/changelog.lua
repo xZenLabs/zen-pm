@@ -104,4 +104,8 @@ return {
         "Better DNS error handling",
         "Show updates on folders (icons/wallpapers)"
     },
+    ["1.7.4"] = {
+        "Fix blank update count badge for 10+ updates on high-res screens",
+        "ReaderBackdrop is opt-in on new installs (tap Wallpapers or Screensavers to add it or a custom repository) and can be removed from Sources",
+    },
 }
