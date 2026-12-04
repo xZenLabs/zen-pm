@@ -569,7 +569,7 @@ func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir st
 		query += "&tag=" + url.QueryEscape(tag)
 	}
 	apiURL := joinURL(repoURL, "api/images")
-	data, err := readerBackdropGet(cacheDir, apiURL, query)
+	data, err := readerBackdropGet(cacheDir, apiURL, query, decodesAs[readerBackdropResponse])
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("fetch %s?%s: %w", apiURL, query, err)
 	}
@@ -584,7 +584,7 @@ func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir st
 
 func fetchReaderBackdropCollection(repoName, repoURL string, priority int, cacheDir, collection string, page int) ([]*CatalogEntry, int, int, error) {
 	apiURL := joinURL(repoURL, "api/collections/"+url.PathEscape(collection))
-	data, err := readerBackdropGet(cacheDir, apiURL, "limit=24&page="+strconv.Itoa(page))
+	data, err := readerBackdropGet(cacheDir, apiURL, "limit=24&page="+strconv.Itoa(page), decodesAs[readerBackdropResponse])
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -596,14 +596,15 @@ func fetchReaderBackdropCollection(repoName, repoURL string, priority int, cache
 }
 
 func fetchReaderBackdropCollections(repoURL, cacheDir string, page int) ([]ReaderBackdropCollection, int, error) {
-	data, err := readerBackdropGet(cacheDir, joinURL(repoURL, "api/collections"), "limit=12&page="+strconv.Itoa(page))
-	if err != nil {
-		return nil, 0, err
-	}
-	var response struct {
+	type collectionsResponse struct {
 		Collections []ReaderBackdropCollection `json:"collections"`
 		TotalPages  int                        `json:"totalPages"`
 	}
+	data, err := readerBackdropGet(cacheDir, joinURL(repoURL, "api/collections"), "limit=12&page="+strconv.Itoa(page), decodesAs[collectionsResponse])
+	if err != nil {
+		return nil, 0, err
+	}
+	var response collectionsResponse
 	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, 0, fmt.Errorf("parse ReaderBackdrop collections: %w", err)
 	}
@@ -617,7 +618,7 @@ func fetchReaderBackdropCollections(repoURL, cacheDir string, page int) ([]Reade
 }
 
 func fetchReaderBackdropTags(repoURL, cacheDir string) ([]ReaderBackdropTag, error) {
-	data, err := readerBackdropGet(cacheDir, joinURL(repoURL, "api/tags/popular"), "limit=50")
+	data, err := readerBackdropGet(cacheDir, joinURL(repoURL, "api/tags/popular"), "limit=50", decodesAs[[]ReaderBackdropTag])
 	if err != nil {
 		return nil, err
 	}

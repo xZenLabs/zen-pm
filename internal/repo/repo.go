@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -171,13 +172,20 @@ func (m *Manager) Refresh() error {
 	if latestErr != nil {
 		latest = previous
 	}
+	// Checked under the lock: the source can be added or removed, and a page
+	// loaded, while the fetches above run.
+	_, sourceErr := m.readerBackdropSource()
+	if sourceErr != nil {
+		// Remove has pruned the catalog, so what was fetched or kept for the
+		// source must not bring its entries back. Installed images return below.
+		all = slices.DeleteFunc(all, func(entry *CatalogEntry) bool {
+			return IsReaderBackdropRepo(entry.Repo, "")
+		})
+	}
 	present := make(map[string]bool, len(all))
 	for _, entry := range all {
 		present[entry.ID] = true
 	}
-	// Checked under the lock: the source can be added, and a page loaded, while
-	// the fetches above run.
-	_, sourceErr := m.readerBackdropSource()
 	for _, entry := range latest {
 		if sourceErr == nil && entry != nil && IsReaderBackdropRepo(entry.Repo, "") && !present[entry.ID] {
 			all = append(all, entry)

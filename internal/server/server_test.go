@@ -438,6 +438,7 @@ type fakeReadmeImagePreparer struct {
 	finished       chan struct{}
 	previewStarted chan struct{}
 	previewRelease chan struct{}
+	cachedURLs     map[string]string
 	previewCalls   atomic.Int32
 	previewErr     error
 	transparent    bool
@@ -454,6 +455,11 @@ func (f *fakeReadmeImagePreparer) Prepare(refs map[string]string) error {
 	<-f.release
 	close(f.finished)
 	return nil
+}
+
+func (f *fakeReadmeImagePreparer) CachedURL(rawURL string) (string, bool, bool) {
+	file, ok := f.cachedURLs[rawURL]
+	return file, f.transparent, ok
 }
 
 func (f *fakeReadmeImagePreparer) PrepareURL(rawURL string) (string, bool, error) {
@@ -1020,6 +1026,17 @@ func TestReaderBackdropThumbnailsShareTheRateLimit(t *testing.T) {
 	// The second thumbnail was not asked for, and neither is the API.
 	if calls := preparer.previewCalls.Load(); calls != 1 {
 		t.Fatalf("thumbnails requested during the wait = %d, want 1", calls)
+	}
+	// A thumbnail already on disk needs no request, so the wait does not hold it back.
+	cached := filepath.Join(t.TempDir(), "two.png")
+	if err := os.WriteFile(cached, []byte("cached thumbnail"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	preparer.cachedURLs = map[string]string{"https://cdn.example/two.png": cached}
+	cachedRec := httptest.NewRecorder()
+	srv.handlePackageAction(cachedRec, httptest.NewRequest(http.MethodGet, "/packages/readerbackdrop-two/preview", nil))
+	if cachedRec.Code != http.StatusOK || cachedRec.Body.String() != "cached thumbnail" || preparer.previewCalls.Load() != 1 {
+		t.Fatalf("cached thumbnail during the wait = HTTP %d %q after %d requests", cachedRec.Code, cachedRec.Body.String(), preparer.previewCalls.Load())
 	}
 	rec := httptest.NewRecorder()
 	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=categories", nil))

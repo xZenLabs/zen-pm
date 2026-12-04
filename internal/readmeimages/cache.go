@@ -136,6 +136,17 @@ func (c *Cache) reference(baseURL, target string) (string, string, bool) {
 	return resolved, ref, true
 }
 
+// CachedURL returns the copy PrepareURL has already made of rawURL, and whether
+// its source has transparent pixels. It sends no request.
+func (c *Cache) CachedURL(rawURL string) (string, bool, bool) {
+	_, ref, ok := c.reference("", rawURL)
+	if !ok || !c.cached(ref) {
+		return "", false, false
+	}
+	file, _, _, transparent, _ := readRef(ref)
+	return file, transparent, true
+}
+
 // PrepareURL returns a local, resized copy and whether its source has transparent pixels.
 func (c *Cache) PrepareURL(rawURL string) (string, bool, error) {
 	resolved, ref, ok := c.reference("", rawURL)

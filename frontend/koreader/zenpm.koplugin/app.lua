@@ -1998,7 +1998,15 @@ function App:close_book_before_update()
         reader:showFileManager(file)
     end)
     self.moving_to_file_manager = nil
-    if not moved then error(move_err, 0) end
+    if not moved then
+        -- Report it like any other update that could not start, with the app
+        -- back on screen: a raised error would leave it hidden and busy.
+        if self.view then
+            UIManager:show(self.view)
+            App.intercept_koreader_exit(self)
+        end
+        return false, tostring(move_err)
+    end
     self.plugin = require("apps/filemanager/filemanager").instance.zenpm
     if self.view then
         UIManager:show(self.view)
@@ -4736,8 +4744,11 @@ function App:toggle_kindle_scriptlets()
         self.state.readme_cache = {}
         self.image_files = {}
         Images.invalidate_cache()
-    else
-        local sources = unavailable_sources(failure)
+    end
+    -- A refresh that succeeds can still have left a source out, KindleForge
+    -- included: its response names the ones that failed.
+    local sources = unavailable_sources(refreshed and refresh_error or failure)
+    if not refreshed or sources ~= "" then
         Modals.info(_("Could not refresh repositories: ") .. (sources ~= "" and sources or tostring(refresh_error)))
     end
     if self.state.page == "settings" then

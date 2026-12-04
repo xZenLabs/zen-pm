@@ -481,10 +481,24 @@ do
     assert(table.concat(events, ",") == "hide,save and close,show,reconnect")
     assert(result[1] == false and result[2] == "Update failed: backend unavailable")
 
+    -- A book that cannot be closed fails the action; the app comes back, in
+    -- the reader it never left, and is free for the next action.
+    UIManager.show = function(_, view)
+        assert(view == app.view and app.plugin.ui.menu == reader_menu)
+        table.insert(events, "show")
+    end
     open_book()
     ReaderUI.instance.onClose = function() error("book save failed") end
-    assert(not pcall(app.run_package_action, app, pkg, "update", nil, nil, opts))
-    assert(table.concat(events, ",") == "hide" and not app.moving_to_file_manager)
+    app:run_package_action(pkg, "update", nil, nil, opts)
+    assert(table.concat(events, ",") == "hide,show" and not app.moving_to_file_manager)
+    assert(result[1] == false and result[2]:find("book save failed", 1, true) and not app.busy)
+    assert(reader_menu.exitOrRestart == app.exit_hook)
+
+    open_book()
+    ReaderUI.instance.onClose = function() error("book save failed") end
+    app:apply_update(opts.on_result)
+    assert(table.concat(events, ",") == "hide,show" and not app.busy)
+    assert(result[1] == false and result[2]:find("book save failed", 1, true))
     app:restore_koreader_exit()
     ReaderUI.instance, FileManager.instance = nil, nil
     UIManager.show, UIManager.close = old_show, old_close
@@ -666,6 +680,26 @@ assert(not kindle_app.state.show_kindle_scriptlets)
 assert(settings.show_kindle_scriptlets == false)
 assert(kindle_repo_actions[3].action == "remove" and kindle_repo_actions[3].name == "KindleForge")
 assert(kindle_repo_actions[4].action == "refresh")
+
+-- KindleForge can fail to refresh while the other sources succeed: say so.
+kindle_app.client.list_repos = function() return true, { { name = "ZenLabs" } } end
+kindle_app.client.refresh_repos = function()
+    return true, {
+        ok = true, partial = true,
+        failed = { { name = "KindleForge", error = "forbidden", status = 403 } },
+    }
+end
+kindle_app.state.readme_cache = { reader = {} }
+modal_message = nil
+App.toggle_kindle_scriptlets(kindle_app)
+assert(kindle_app.state.show_kindle_scriptlets and not kindle_app.busy)
+assert(modal_message == "Could not refresh repositories: KindleForge (HTTP 403)")
+assert(next(kindle_app.state.readme_cache) == nil)
+
+kindle_app.client.refresh_repos = function() return false, "timeout" end
+App.toggle_kindle_scriptlets(kindle_app)
+assert(not kindle_app.state.show_kindle_scriptlets)
+assert(modal_message == "Could not refresh repositories: timeout")
 
 app.state.advanced = false
 App.toggle_advanced(app)

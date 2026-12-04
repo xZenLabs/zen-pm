@@ -273,15 +273,21 @@ func reconcileDefaultRepos(s *State) error {
 	if !changed && !removedReaderBackdrop {
 		return nil
 	}
+	// The catalog goes first: if it cannot be cleaned, the repositories are
+	// unchanged and the next start finds the same work to do.
+	if !changed {
+		// Only ReaderBackdrop went: keep the rest of the catalog.
+		if err := s.PruneReaderBackdropCatalog(); err != nil {
+			return err
+		}
+		return s.WriteRepos(repos)
+	}
+	// As before, a reset that fails does not stop the start: the next refresh
+	// rebuilds the catalog from the repositories that are left.
+	_ = s.pruneCatalog(false)
 	if err := s.WriteRepos(repos); err != nil {
 		return err
 	}
-	if !changed {
-		// Only ReaderBackdrop went: keep the rest of the catalog and the
-		// entries of images still installed, which uninstalling needs.
-		return s.PruneReaderBackdropCatalog()
-	}
-	_ = s.WriteCatalog(nil)
 	s.SeededRepoURL = DefaultZenLabsRepoURL
 	return nil
 }
@@ -289,6 +295,14 @@ func reconcileDefaultRepos(s *State) error {
 // PruneReaderBackdropCatalog drops cached ReaderBackdrop entries once the
 // source is gone. Installed images stay: uninstalling needs their entry.
 func (s *State) PruneReaderBackdropCatalog() error {
+	return s.pruneCatalog(true)
+}
+
+// pruneCatalog drops the ReaderBackdrop entries of images that are not
+// installed and, unless keepOtherSources is set, every other source's entries.
+// An installed image keeps its entry either way: no refresh brings it back
+// without the source, and uninstalling needs it.
+func (s *State) pruneCatalog(keepOtherSources bool) error {
 	catalog, err := s.ReadCatalog()
 	if err != nil {
 		return err
@@ -303,7 +317,11 @@ func (s *State) PruneReaderBackdropCatalog() error {
 	}
 	kept := catalog[:0]
 	for _, entry := range catalog {
-		if !IsReaderBackdropRepo(entry.Repo, "") || installedSet[entry.ID] {
+		keep := keepOtherSources
+		if IsReaderBackdropRepo(entry.Repo, "") {
+			keep = installedSet[entry.ID]
+		}
+		if keep {
 			kept = append(kept, entry)
 		}
 	}

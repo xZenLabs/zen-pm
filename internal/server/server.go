@@ -85,6 +85,7 @@ type readmeImagePreparer interface {
 	References(markdown, baseURL string) map[string]string
 	Prepare(refs map[string]string) error
 	PrepareURL(rawURL string) (string, bool, error)
+	CachedURL(rawURL string) (file string, transparent, ok bool)
 }
 
 type pkgJSON struct {
@@ -1383,12 +1384,18 @@ func (s *Server) handlePackagePreview(w http.ResponseWriter, r *http.Request, id
 			job = &previewJob{done: make(chan struct{})}
 			s.previewJobs[entry.IconURL] = job
 			s.runBackground(func() {
+				defer close(job.done)
+				// A thumbnail already on disk reaches no site, so no rate limit
+				// holds it back.
+				if file, transparent, ok := s.readmeImages.CachedURL(entry.IconURL); ok {
+					job.file, job.transparent = file, transparent
+					return
+				}
 				// Thumbnails wait out the site's rate limit like its API does.
 				job.err = s.repos.GuardReaderBackdrop(func() (err error) {
 					job.file, job.transparent, err = s.readmeImages.PrepareURL(entry.IconURL)
 					return err
 				})
-				close(job.done)
 			})
 		}
 		s.mu.Unlock()

@@ -54,6 +54,9 @@ func TestPrepareDownloadsResizesAndCachesRasterImage(t *testing.T) {
 	cache.client = server.Client()
 	cache.allowUnsafe = true
 	refs := cache.References("![Large]("+server.URL+"/large.png)", "https://example.invalid/")
+	if file, _, ok := cache.CachedURL(server.URL + "/large.png"); ok || downloads != 0 {
+		t.Fatalf("CachedURL() before a download = %q after %d requests; want a miss and no request", file, downloads)
+	}
 	if err := cache.Prepare(refs); err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +86,9 @@ func TestPrepareDownloadsResizesAndCachesRasterImage(t *testing.T) {
 	}
 	if fileFromURL, transparent, err := cache.PrepareURL(server.URL + "/large.png"); err != nil || fileFromURL != file || !transparent {
 		t.Fatalf("PrepareURL() = %q, transparent=%t, %v; want %q, true", fileFromURL, transparent, err, file)
+	}
+	if cachedFile, transparent, ok := cache.CachedURL(server.URL + "/large.png"); !ok || cachedFile != file || !transparent || downloads != 1 {
+		t.Fatalf("CachedURL() = %q, transparent=%t, ok=%t after %d requests; want %q, true, true after 1", cachedFile, transparent, ok, downloads, file)
 	}
 
 	handle, err = os.Open(file)

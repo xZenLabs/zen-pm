@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/httpdiag"
@@ -62,43 +63,52 @@ func waitText(wait time.Duration) string {
 	return plural(int((wait+time.Hour-1)/time.Hour), "hour")
 }
 
+// decodesAs reports whether data is JSON that decodes into a T, as the decoder
+// of a ReaderBackdrop endpoint that answers with a T would accept it.
+func decodesAs[T any](data []byte) bool {
+	var value T
+	return json.Unmarshal(data, &value) == nil
+}
+
 // readerBackdropGet returns one ReaderBackdrop API response. A response younger
 // than readerBackdropCacheTTL comes from disk without a request. An older one is
-// revalidated, and still served if the site is rate limiting or unreachable.
-func readerBackdropGet(cacheDir, apiURL, query string) ([]byte, error) {
+// revalidated, and still served if the site is rate limiting or unreachable,
+// unless it is older than readerBackdropCacheMaxAge. A new response is kept
+// only if valid, the endpoint's own check of its body, accepts it.
+func readerBackdropGet(cacheDir, apiURL, query string, valid func([]byte) bool) ([]byte, error) {
 	dir := filepath.Join(cacheDir, "readerbackdrop")
 	sum := sha256.Sum256([]byte(apiURL + "?" + query))
 	bodyPath := filepath.Join(dir, hex.EncodeToString(sum[:16])+".json")
-	etagPath := bodyPath + ".etag"
 	retryPath := readerBackdropRetryPath(cacheDir)
 
-	var cached []byte
 	now := time.Now()
-	if info, err := os.Stat(bodyPath); err == nil {
-		if cached, err = os.ReadFile(bodyPath); err != nil {
-			cached = nil
-		} else if age := now.Sub(info.ModTime()); age >= 0 && age < readerBackdropCacheTTL {
+	cached, etag, modTime := readReaderBackdropCache(bodyPath)
+	// stale is the cached response while it may stand in for the site. Past
+	// that age it is still revalidated, but no longer served unconfirmed.
+	var stale []byte
+	if cached != nil {
+		age := now.Sub(modTime)
+		if age >= 0 && age < readerBackdropCacheTTL {
 			return cached, nil
+		}
+		if age <= readerBackdropCacheMaxAge {
+			stale = cached
 		}
 	}
 	until, step := readRetryAfter(retryPath)
 	if now.Before(until) {
-		if cached != nil {
-			return cached, nil
+		if stale != nil {
+			return stale, nil
 		}
 		return nil, &RateLimitedError{Source: "ReaderBackdrop", Until: until}
 	}
 
-	etag := ""
-	if cached != nil {
-		if data, err := os.ReadFile(etagPath); err == nil {
-			etag = strings.TrimSpace(string(data))
-		}
-	}
 	body, newETag, notModified, err := readerBackdropRequest(apiURL, query, etag)
+	// The request can take seconds: a wait the site asks for starts now.
+	now = time.Now()
 	if limited := noteReaderBackdropLimit(retryPath, err, step, now); limited != nil {
-		if cached != nil {
-			return cached, nil
+		if stale != nil {
+			return stale, nil
 		}
 		return nil, limited
 	}
@@ -107,9 +117,9 @@ func readerBackdropGet(cacheDir, apiURL, query string) ([]byte, error) {
 		// by the stale copy.
 		var status *httpdiag.StatusError
 		outage := !errors.As(err, &status) || status.StatusCode >= 500
-		if cached != nil && outage {
+		if stale != nil && outage {
 			log.Warnf("ReaderBackdrop is unavailable; using its cached response: %v", err)
-			return cached, nil
+			return stale, nil
 		}
 		return nil, err
 	}
@@ -118,16 +128,49 @@ func readerBackdropGet(cacheDir, apiURL, query string) ([]byte, error) {
 		_ = os.Chtimes(bodyPath, now, now)
 		return cached, nil
 	}
-	// A captive portal or error page served as 200 must not be kept for a day.
-	if json.Valid(body) && writeFileAtomic(dir, bodyPath, body) == nil {
-		if newETag != "" {
-			_ = os.WriteFile(etagPath, []byte(newETag), 0644)
-		} else {
-			_ = os.Remove(etagPath)
-		}
-		pruneReaderBackdropCache(dir, now)
+	// A captive portal or error page served as 200 must not be kept for a day,
+	// nor a body its endpoint cannot decode, such as a bare JSON string.
+	if valid(body) {
+		writeReaderBackdropCache(dir, bodyPath, body, newETag, now)
 	}
 	return body, nil
+}
+
+// readerBackdropCacheMu makes a cached body and its ETag one unit within this
+// process. Pages load concurrently, and a body paired with another response's
+// ETag would be confirmed as current by every revalidation.
+var readerBackdropCacheMu sync.Mutex
+
+// readReaderBackdropCache returns a cached response, the ETag it came with and
+// when it was last confirmed, or a nil body when there is none.
+func readReaderBackdropCache(bodyPath string) (body []byte, etag string, modTime time.Time) {
+	readerBackdropCacheMu.Lock()
+	defer readerBackdropCacheMu.Unlock()
+	info, err := os.Stat(bodyPath)
+	if err != nil {
+		return nil, "", time.Time{}
+	}
+	if body, err = os.ReadFile(bodyPath); err != nil {
+		return nil, "", time.Time{}
+	}
+	if data, err := os.ReadFile(bodyPath + ".etag"); err == nil {
+		etag = strings.TrimSpace(string(data))
+	}
+	return body, etag, info.ModTime()
+}
+
+func writeReaderBackdropCache(dir, bodyPath string, body []byte, etag string, now time.Time) {
+	readerBackdropCacheMu.Lock()
+	defer readerBackdropCacheMu.Unlock()
+	if writeFileAtomic(dir, bodyPath, body) != nil {
+		return
+	}
+	// An ETag that cannot be stored must not leave the last response's behind.
+	etagPath := bodyPath + ".etag"
+	if etag == "" || os.WriteFile(etagPath, []byte(etag), 0644) != nil {
+		_ = os.Remove(etagPath)
+	}
+	pruneReaderBackdropCache(dir, now)
 }
 
 func readerBackdropRetryPath(cacheDir string) string {
@@ -137,7 +180,8 @@ func readerBackdropRetryPath(cacheDir string) string {
 // noteReaderBackdropLimit starts the wait when err is the site limiting
 // requests: a 429, or any response that names a Retry-After. Every later
 // request, for the API, a thumbnail or an image, then holds off until it is over.
-// It returns nil for any other error. step is the wait chosen last time.
+// It returns nil for any other error. step is the wait chosen last time, and
+// now is when the response arrived, which is when the wait starts.
 func noteReaderBackdropLimit(retryPath string, err error, step time.Duration, now time.Time) *RateLimitedError {
 	var status *httpdiag.StatusError
 	if !errors.As(err, &status) || (status.StatusCode != http.StatusTooManyRequests && status.RetryAfter <= 0) {
@@ -169,7 +213,7 @@ func (m *Manager) GuardReaderBackdrop(request func() error) error {
 		return &RateLimitedError{Source: "ReaderBackdrop", Until: until}
 	}
 	err := request()
-	if limited := noteReaderBackdropLimit(retryPath, err, step, now); limited != nil {
+	if limited := noteReaderBackdropLimit(retryPath, err, step, time.Now()); limited != nil {
 		return limited
 	}
 	return err
