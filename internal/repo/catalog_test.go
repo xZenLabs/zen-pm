@@ -780,7 +780,7 @@ func TestAddTLSClockHintLeavesExpiredCertificateErrorUnchanged(t *testing.T) {
 
 func TestFetchCatalogIncludesHTTPFailureDetail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("User-Agent"); got != "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)" {
+		if got := r.Header.Get("User-Agent"); got != httpdiag.UserAgent {
 			t.Errorf("User-Agent = %q", got)
 		}
 		if got := r.Header.Get("Accept"); got != "application/json, text/plain, */*" {

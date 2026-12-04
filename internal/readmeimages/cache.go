@@ -276,7 +276,7 @@ func (c *Cache) download(rawURL string) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("unsafe image URL")
 	}
 	req.Header.Set("Accept", "image/svg+xml,image/png,image/jpeg,image/gif,*/*")
-	req.Header.Set("User-Agent", "ZenPackageManager")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("download: %w", err)

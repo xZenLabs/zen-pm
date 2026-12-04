@@ -15,6 +15,10 @@ const (
 	responseBodyLogLimit  = 400
 )
 
+// UserAgent identifies ZenPM on every request the backend sends, so a site can
+// recognise all of its traffic by one value and find the project behind it.
+const UserAgent = "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)"
+
 // StatusError is a non-success HTTP response. It keeps the status code so
 // callers can report it without parsing the message.
 type StatusError struct {

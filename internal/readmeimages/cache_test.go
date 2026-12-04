@@ -109,6 +109,10 @@ func TestPrepareDownloadsResizesAndCachesRasterImage(t *testing.T) {
 
 func TestPrepareKeepsTheStatusOfAFailedDownload(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Thumbnails identify ZenPM the same way its other requests do.
+		if got := r.Header.Get("User-Agent"); got != httpdiag.UserAgent {
+			t.Errorf("User-Agent = %q, want %q", got, httpdiag.UserAgent)
+		}
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))

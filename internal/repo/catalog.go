@@ -1154,7 +1154,7 @@ func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...stri
 
 func setFetchHeaders(req *http.Request) {
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("User-Agent", "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
 }
 
 // retryableStatus honours the server's Retry-After: a short wait is retried
