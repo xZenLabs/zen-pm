@@ -130,7 +130,7 @@ local function prune_cache(dir, keep_path)
         return a.modified < b.modified
     end)
     local count = #files
-    for _, file in ipairs(files) do
+    for _i, file in ipairs(files) do
         if count <= CACHE_MAX_FILES and total_size <= CACHE_MAX_BYTES then
             break
         end
@@ -267,7 +267,7 @@ end
 
 function Images.category_icon(category)
     local id = normalize_category(category and (category.id or category.category or category.label) or category)
-    for _, item in ipairs(Constants.CATEGORIES or {}) do
+    for _i, item in ipairs(Constants.CATEGORIES or {}) do
         if normalize_category(item.id) == id or normalize_category(item.label) == id then
             return Images.asset(item.icon or "packages.svg")
         end

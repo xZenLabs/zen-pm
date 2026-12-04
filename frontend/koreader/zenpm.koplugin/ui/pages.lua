@@ -49,7 +49,7 @@ local function readerbackdrop_rows(view, visible)
         or (state.page == "category_details" and category.id == "wallpapers" and 10 or 2085)
     local rows = {}
     local loaded = 0
-    for _, pkg in ipairs(visible or {}) do
+    for _i, pkg in ipairs(visible or {}) do
         if pkg.repo ~= Constants.REPO_READERBACKDROP_NAME or readerbackdrop.package_ids or loaded < page * 24 then
             table.insert(rows, pkg)
             if pkg.repo == Constants.REPO_READERBACKDROP_NAME then loaded = loaded + 1 end
@@ -183,12 +183,12 @@ function Pages.packages_page(view, bb, x, y, w, h, scroll, title, kind, visible,
     local rows = readerbackdrop_rows(view, visible)
     if kind == "installed" and not view.app.state.installed_folder and (not query or query == "") then
         local installed_rows = {}
-        for _, pkg in ipairs(rows) do table.insert(installed_rows, pkg) end
-        for _, id in ipairs({ "screensavers", "wallpapers" }) do
+        for _i, pkg in ipairs(rows) do table.insert(installed_rows, pkg) end
+        for _i, id in ipairs({ "screensavers", "wallpapers" }) do
             local category = Models.category_for_id(id)
             local folder_packages = Models.filter_packages_by_category(total, id)
             local has_update = false
-            for _, pkg in ipairs(folder_packages) do
+            for _j, pkg in ipairs(folder_packages) do
                 if pkg.update_available and not pkg.update_ignored then
                     has_update = true
                     break
@@ -768,7 +768,7 @@ function Pages.package_details(view, bb, x, y, w, h, scroll)
             end
         end
         table.insert(readme_blocks, { kind = "heading", level = 2, text = _("README"), plain = true })
-        for _, block in ipairs(Markdown.parse(readme)) do
+        for _i, block in ipairs(Markdown.parse(readme)) do
             table.insert(readme_blocks, block)
         end
     end
@@ -912,7 +912,7 @@ function Pages.package_details(view, bb, x, y, w, h, scroll)
             end
             table.insert(content_blocks, { kind = "paragraph", text = message, plain = true })
         else
-            for _, block in ipairs(Markdown.parse(release_notes)) do
+            for _i, block in ipairs(Markdown.parse(release_notes)) do
                 local tag, date
                 if block.kind == "heading" then
                     tag, date = block.text:match("^(.+) · (%d%d%d%d%-%d%d%-%d%d)%s*$")
@@ -968,7 +968,7 @@ function Pages.debug(view, bb, x, y, w, h, scroll)
     P.rect(bb, inner_x, inner_y, inner_w, inner_h, Theme.bg)
 
     local ty = inner_y - scroll
-    for _, line in ipairs(lines) do
+    for _i, line in ipairs(lines) do
         if ty >= inner_y and ty + line_h <= inner_y + inner_h then
             P.text(bb, line, inner_x, ty, inner_w, "mono")
         end

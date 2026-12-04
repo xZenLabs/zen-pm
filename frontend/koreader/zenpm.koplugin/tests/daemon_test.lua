@@ -22,7 +22,7 @@ local wrappers = {}
 
 daemon.detect_platform = function() return "kindle" end
 daemon.remove_cli_wrapper = function() return true end
-daemon.write_cli_wrapper = function(_, path, script)
+daemon.write_cli_wrapper = function(_i, path, script)
     wrappers[path] = script
     return true
 end
@@ -135,7 +135,7 @@ pocketbook_backend.uname_machine = function() return "armv7l" end
 pocketbook_backend.bundled_backend_dir = function()
     return assert(source_path:match("^(.*)/[^/]+$"))
 end
-pocketbook_backend.log_cli = function(_, message)
+pocketbook_backend.log_cli = function(_i, message)
     table.insert(start_logs, message)
 end
 os.execute = function(command)

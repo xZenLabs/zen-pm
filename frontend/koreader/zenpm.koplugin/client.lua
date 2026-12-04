@@ -345,7 +345,7 @@ function Client:scan_installed_plugins()
         local extra = settings:readSetting("extra_plugin_paths")
         if type(extra) == "string" then extra = { extra } end
         if type(extra) == "table" then
-            for _, path in ipairs(extra) do
+            for _i, path in ipairs(extra) do
                 if type(path) == "string" and path ~= "" then
                     table.insert(dirs, path:sub(1, 1) == "/" and path or cwd .. "/" .. path)
                 end

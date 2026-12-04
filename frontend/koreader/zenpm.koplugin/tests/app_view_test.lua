@@ -23,32 +23,32 @@ end
 package.preload["device/input"] = function()
     return { group = { Back = "Back", PgBack = "PgBack", PgFwd = "PgFwd" } }
 end
-package.preload["ui/geometry"] = function() return { new = function(_, value) return value end } end
-package.preload["ui/gesturerange"] = function() return { new = function(_, value) return value end } end
+package.preload["ui/geometry"] = function() return { new = function(_i, value) return value end } end
+package.preload["ui/gesturerange"] = function() return { new = function(_i, value) return value end } end
 package.preload["ui/widget/container/inputcontainer"] = function()
     return {
-        extend = function(_, value) return value end,
+        extend = function(_i, value) return value end,
         onKeyPress = function() return false end,
         onKeyRepeat = function() return false end,
     }
 end
 package.preload["ui/uimanager"] = function()
     return {
-        setDirty = function(_, widget, mode, region, dither)
+        setDirty = function(_i, widget, mode, region, dither)
             dirty = { widget = widget, mode = mode, region = region, dither = dither }
         end,
-        scheduleIn = function(_, _, callback) scheduled = callback end,
-        nextTick = function(_, callback)
+        scheduleIn = function(_i, _j, callback) scheduled = callback end,
+        nextTick = function(_i, callback)
             assert(next_tick == nil)
             next_tick = callback
         end,
-        unschedule = function(_, callback)
+        unschedule = function(_i, callback)
             if scheduled == callback then scheduled = nil end
         end,
     }
 end
 package.preload["ui/header"] = function()
-    return { draw = function(_, _, _, y) header_y = y return y end }
+    return { draw = function(_i, _j, _k, y) header_y = y return y end }
 end
 package.preload["i18n"] = function() return {} end
 package.preload["ui/nav"] = function() return { draw = function() end } end
@@ -68,7 +68,7 @@ local rendered_groups = false
 package.preload["ui/pages"] = function()
     return {
         featured = function() return 0 end,
-        packages_page = function(_, _, _, _, _, _, _, _, kind, visible)
+        packages_page = function(_i, _j, _k, _l, _m, _n, _o, _p, kind, visible)
             assert(kind == "readerbackdrop" and visible[1].id == "quote")
             rendered_groups = true
             return 0
@@ -117,13 +117,13 @@ _G.__ZENOS_BUILD_STATUS_ROW = function(width)
     assert(width == 100)
     return {
         getSize = function() return { h = 12 } end,
-        paintTo = function(_, _, _, y) status_y = y end,
+        paintTo = function(_i, _j, _k, y) status_y = y end,
         free = function() status_freed = true end,
     }
 end
 local paint_view = setmetatable({
     app = { state = { page = "home" }, queue_count = function() return 0 end },
-    draw_content = function(_, _, _, y) content_y = y end,
+    draw_content = function(_i, _j, _k, y) content_y = y end,
 }, { __index = AppView })
 AppView.paintTo(paint_view, {}, 3, 5)
 assert(accent_updates == 1)
@@ -160,7 +160,7 @@ local description_view = setmetatable({
         self.list_bounds = description_bounds
     end,
 }, { __index = AppView })
-for _, case in ipairs({
+for _i, case in ipairs({
     { images = {}, flash = false },
     { images = { first = true }, flash = true },
     { images = { first = true }, flash = true },
@@ -286,7 +286,7 @@ assert(AppView.in_koreader_menu_zone(paint_view, status_gesture))
 local menu_taps, menu_swipes = 0, 0
 paint_view.app.plugin = { ui = { menu = {
     onTapShowMenu = function() menu_taps = menu_taps + 1 end,
-    onSwipeShowMenu = function(_, ges)
+    onSwipeShowMenu = function(_i, ges)
         assert(ges.ges == "swipe" and ges.direction == "south")
         menu_swipes = menu_swipes + 1
     end,
@@ -296,15 +296,15 @@ assert(AppView.onTapZenPM(paint_view, nil, { pos = { x = 50, y = 19 } }))
 assert(menu_taps == 1)
 paint_view.list_bounds = { x = 0, y = 40, w = 100, h = 100 }
 local swipe_steps = 0
-paint_view._scroll_list = function(_, steps) swipe_steps = swipe_steps + steps end
-for _, y in ipairs({ 5, 10, 18 }) do
+paint_view._scroll_list = function(_i, steps) swipe_steps = swipe_steps + steps end
+for _i, y in ipairs({ 5, 10, 18 }) do
     assert(AppView.onSwipeZenPM(paint_view, nil, { ges = "swipe", direction = "south", pos = { x = 50, y = y } }))
 end
 assert(menu_swipes == 3 and menu_taps == 1 and swipe_steps == 0)
-for _, y in ipairs({ 4, 19 }) do
+for _i, y in ipairs({ 4, 19 }) do
     assert(AppView.onSwipeZenPM(paint_view, nil, { ges = "swipe", direction = "south", pos = { x = 50, y = y } }))
 end
-for _, direction in ipairs({ "north", "east", "west" }) do
+for _i, direction in ipairs({ "north", "east", "west" }) do
     assert(AppView.onSwipeZenPM(paint_view, nil, { ges = "swipe", direction = direction, pos = status_gesture.pos }))
 end
 assert(menu_swipes == 3 and swipe_steps == 0)
@@ -578,7 +578,7 @@ local hold_focus = {
 setmetatable(hold_focus, { __index = AppView })
 local function key(name)
     return {
-        match = function(_, sequence)
+        match = function(_i, sequence)
             assert(type(sequence) == "table")
             return sequence[1] == name
         end,

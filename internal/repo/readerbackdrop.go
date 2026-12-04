@@ -123,7 +123,7 @@ func readerBackdropGet(cacheDir, apiURL, query string, valid func([]byte) bool) 
 		}
 		return nil, err
 	}
-	_ = os.Remove(retryPath)
+	clearRetryAfter(retryPath, until, step)
 	if notModified {
 		_ = os.Chtimes(bodyPath, now, now)
 		return cached, nil
@@ -285,7 +285,8 @@ func readRetryAfter(path string) (until time.Time, step time.Duration) {
 	}
 	fields := strings.Fields(string(data))
 	if len(fields) > 0 {
-		until, _ = time.Parse(time.RFC3339, fields[0])
+		// Also reads the whole seconds an earlier version wrote.
+		until, _ = time.Parse(time.RFC3339Nano, fields[0])
 	}
 	if len(fields) > 1 {
 		if seconds, err := strconv.Atoi(fields[1]); err == nil && seconds > 0 {
@@ -301,9 +302,28 @@ func readRetryAfter(path string) (until time.Time, step time.Duration) {
 }
 
 func writeRetryAfter(path string, until time.Time, step time.Duration) {
-	content := until.UTC().Format(time.RFC3339) + " " + strconv.Itoa(int(step/time.Second))
+	readerBackdropRetryMu.Lock()
+	defer readerBackdropRetryMu.Unlock()
+	// Whole seconds would end the wait up to a second early.
+	content := until.UTC().Format(time.RFC3339Nano) + " " + strconv.Itoa(int(step/time.Second))
 	if err := writeFileAtomic(filepath.Dir(path), path, []byte(content)); err != nil {
 		log.Warnf("Could not record the ReaderBackdrop rate limit, so the next request may come too early: %v", err)
+	}
+}
+
+// readerBackdropRetryMu makes comparing the recorded wait and removing it one
+// step within this process: API pages, thumbnails and images are requested
+// concurrently and share the record.
+var readerBackdropRetryMu sync.Mutex
+
+// clearRetryAfter removes the wait a request found on record when it started,
+// now that the site has answered it. A wait recorded since then, by a request
+// that ran alongside, stands, and so does its backoff step.
+func clearRetryAfter(path string, seenUntil time.Time, seenStep time.Duration) {
+	readerBackdropRetryMu.Lock()
+	defer readerBackdropRetryMu.Unlock()
+	if until, step := readRetryAfter(path); until.Equal(seenUntil) && step == seenStep {
+		_ = os.Remove(path)
 	}
 }
 

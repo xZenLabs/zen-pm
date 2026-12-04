@@ -106,6 +106,12 @@ luacheck -q _meta.lua main.lua common config modules
 
 The project config is in `.luacheckrc` and is aligned with KOReader's baseline (for globals like `G_reader_settings` and `G_defaults`).
 
+`_` is gettext (`local _ = require("gettext")`) and must never be used as a variable: a loop such as `for _, value in ipairs(list)` hides gettext inside the loop. Name a value you do not need `_i`, `_j` and so on. LuaCheck cannot check this, so CI also runs the following from the repository root (`luajit` works in place of `lua`):
+
+```sh
+lua scripts/check-lua-underscore.lua frontend/koreader/zenpm.koplugin
+```
+
 ### Making a change
 
 1. Fork this repository (click the Fork button at the top right of the GitHub page).

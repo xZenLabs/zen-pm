@@ -90,7 +90,7 @@ function AppView:init()
 end
 
 function AppView:_focus_target(id)
-    for _, target in ipairs(self.focus_targets or {}) do
+    for _i, target in ipairs(self.focus_targets or {}) do
         if target.id == id then
             return target
         end
@@ -111,7 +111,7 @@ function AppView:_set_focus(id)
 end
 
 function AppView:_find_focus_target(predicate)
-    for _, target in ipairs(self.focus_targets or {}) do
+    for _i, target in ipairs(self.focus_targets or {}) do
         if predicate(target) then
             return target
         end
@@ -237,7 +237,7 @@ function AppView:_move_spatial_focus(target, dx, dy)
     local center_x = target.x + target.w / 2
     local center_y = target.y + target.h / 2
     local best, best_score
-    for _, candidate in ipairs(self.focus_targets or {}) do
+    for _i, candidate in ipairs(self.focus_targets or {}) do
         if candidate.id ~= target.id then
             local candidate_x = candidate.x + candidate.w / 2
             local candidate_y = candidate.y + candidate.h / 2
@@ -275,7 +275,7 @@ function AppView:onZenPMFocusMove(args)
     if target.focus_type == "tab" then
         if dx ~= 0 then
             local tabs = {}
-            for _, candidate in ipairs(self.focus_targets or {}) do
+            for _i, candidate in ipairs(self.focus_targets or {}) do
                 if candidate.focus_type == "tab" then
                     table.insert(tabs, candidate)
                 end
@@ -299,7 +299,7 @@ function AppView:onZenPMFocusMove(args)
                 return true
             end
             local last
-            for _, candidate in ipairs(self.focus_targets or {}) do
+            for _i, candidate in ipairs(self.focus_targets or {}) do
                 if candidate.focus_content then
                     last = candidate
                 end
@@ -380,7 +380,7 @@ end
 -- Gestures
 -- ---------------------------------------------------------------------------
 
-function AppView:onTapZenPM(_, ges)
+function AppView:onTapZenPM(_i, ges)
     local x, y = ges.pos.x, ges.pos.y
     for i = #self.hitboxes, 1, -1 do
         local box = self.hitboxes[i]
@@ -460,7 +460,7 @@ function AppView:onZenPMScroll(steps)
     return true
 end
 
-function AppView:onSwipeZenPM(_, ges)
+function AppView:onSwipeZenPM(_i, ges)
     -- A fast scrollbar drag can terminate as a swipe rather than pan_release.
     -- Finalize the in-progress drag with a clean GL16 repaint and consume the
     -- event, so it neither leaks a stuck drag flag nor double-scrolls via the
@@ -507,7 +507,7 @@ function AppView:_render_scroll_list()
     UIManager:setDirty(self, "ui", Geom:new(region))
 end
 
-function AppView:onPanZenPM(_, ges)
+function AppView:onPanZenPM(_j, ges)
     if ges.mousewheel_direction then
         self._mousewheel_handled = true
         if ges.direction == "north" then
@@ -553,7 +553,7 @@ function AppView:onPanZenPM(_, ges)
     return true
 end
 
-function AppView:onPanReleaseZenPM(_, ges)
+function AppView:onPanReleaseZenPM(_i, ges)
     if ges and ges.from_mousewheel then
         if self._mousewheel_handled then
             self._mousewheel_handled = false

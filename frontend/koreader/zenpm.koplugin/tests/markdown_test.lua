@@ -14,7 +14,7 @@ local scheduled_callbacks = {}
 package.preload["gettext"] = function() return function(value) return value end end
 package.preload["ui/widget/imageviewer"] = function()
     return {
-        new = function(_, options)
+        new = function(_i, options)
             options.onClose = function(self) self.closed = true end
             return options
         end,
@@ -22,19 +22,19 @@ package.preload["ui/widget/imageviewer"] = function()
 end
 package.preload["ui/primitives"] = function()
     return {
-        image_dimensions = function(file, _, max_height)
+        image_dimensions = function(file, _i, max_height)
             measured_image = file
             measured_image_max_height = max_height
             return 80, 40
         end,
-        image_cropped = function(_, file, _x, _y, w, h)
+        image_cropped = function(_i, file, _x, _y, w, h)
             painted_image = { file = file, w = w, h = h }
             return true
         end,
-        hit = function(_, _, _, _, _, callback) image_tap_callback = callback end,
+        hit = function(_i, _j, _k, _l, _m, callback) image_tap_callback = callback end,
         paragraph = function() end,
-        paragraph_metrics = function(_, _, role) return 1, role == "heading" and 26 or 20 end,
-        scrollable_paragraph = function(_, text, _, y, _, _, role, _, opts)
+        paragraph_metrics = function(_i, _j, role) return 1, role == "heading" and 26 or 20 end,
+        scrollable_paragraph = function(_i, text, _j, y, _k, _l, role, _m, opts)
             table.insert(painted_paragraphs, { text = text, y = y, role = role, bold = opts.bold })
         end,
     }
@@ -46,8 +46,8 @@ package.preload["ui/theme"] = function()
 end
 package.preload["ui/uimanager"] = function()
     return {
-        scheduleIn = function(_, _, callback) table.insert(scheduled_callbacks, callback) end,
-        show = function(_, widget) shown_image_viewer = widget end,
+        scheduleIn = function(_i, _j, callback) table.insert(scheduled_callbacks, callback) end,
+        show = function(_i, widget) shown_image_viewer = widget end,
     }
 end
 local Renderer = require("ui/markdown_renderer")
@@ -63,7 +63,7 @@ assert(painted_paragraphs[2].y > painted_paragraphs[1].y)
 
 local function kinds(blocks)
     local out = {}
-    for _, block in ipairs(blocks) do
+    for _i, block in ipairs(blocks) do
         table.insert(out, block.kind)
     end
     return table.concat(out, ",")
@@ -97,7 +97,7 @@ local tests = {
     },
 }
 
-for _, test in ipairs(tests) do
+for _i, test in ipairs(tests) do
     local got = kinds(Markdown.parse(test.input))
     assert(got == test.want, test.name .. ": got " .. got .. ", want " .. test.want)
 end
@@ -179,7 +179,7 @@ local image_view = {
     app = {
         state = { show_readme_images = true },
         cached_image_file = function() return nil, false end,
-        queue_readme_image = function(_, url) table.insert(queued_images, url) end,
+        queue_readme_image = function(_i, url) table.insert(queued_images, url) end,
     },
 }
 Renderer.render(image_view, {}, {
@@ -235,7 +235,7 @@ local managed_view = {
         refresh = function() end,
     },
 }
-for _, metadata in ipairs({ "\t1200\t600\tfalse", "\t1200\t600\ttrue", "\t1200\t600" }) do
+for _i, metadata in ipairs({ "\t1200\t600\tfalse", "\t1200\t600\ttrue", "\t1200\t600" }) do
     local ref_handle = assert(io.open(prepared_ref, "w"))
     ref_handle:write(prepared_file .. metadata .. "\n")
     ref_handle:close()
@@ -253,7 +253,7 @@ end
 
 local image_id = "1:" .. prepared_file
 assert(managed_view._readme_visible_images[image_id])
-for _, case in ipairs({
+for _i, case in ipairs({
     { scroll = 0, visible = true },
     { scroll = 10, visible = true },
     { scroll = 10, visible = true },

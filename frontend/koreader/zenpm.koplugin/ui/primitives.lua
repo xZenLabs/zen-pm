@@ -155,7 +155,7 @@ local function paint_text_links(bb, widget, x, y, width, height, opts)
         #(widget.vertical_string_list or {})
     )
     local thickness = math.max(1, Theme.scale(1))
-    for _, link in ipairs(opts.links) do
+    for _i, link in ipairs(opts.links) do
         local rects
         if widget.use_xtext then
             rects = widget:getXtextHighlightRects(link.start_idx, link.end_idx, first_line, last_line)
@@ -163,7 +163,7 @@ local function paint_text_links(bb, widget, x, y, width, height, opts)
             rects = widget:getNonXtextHighlightRects(link.start_idx, link.end_idx, first_line, last_line)
         end
         local url = link.url
-        for _, rect in ipairs(rects or {}) do
+        for _j, rect in ipairs(rects or {}) do
             local left = math.max(0, rect.x)
             local right = math.min(width, rect.x + rect.w)
             local top = math.max(0, rect.y)

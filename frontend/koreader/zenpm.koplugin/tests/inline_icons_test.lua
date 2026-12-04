@@ -6,12 +6,12 @@ package.preload["ui/font"] = function()
     return { getFace = function() return {} end }
 end
 package.preload["ui/widget/textwidget"] = function()
-    return { new = function(_, options)
+    return { new = function(_i, options)
         return { getSize = function() return { w = #options.text, h = 24 } end, free = function() end }
     end }
 end
 package.preload["device"] = function()
-    return { screen = { scaleBySize = function(_, value) return value end } }
+    return { screen = { scaleBySize = function(_i, value) return value end } }
 end
 local files = {}
 package.preload["ui/images"] = function()
@@ -24,11 +24,11 @@ local image, dimmed
 local image_ok = true
 package.preload["ui/primitives"] = function()
     return {
-        image = function(_, file, x, y, w, h, opts)
+        image = function(_i, file, x, y, w, h, opts)
             image = { file = file, x = x, y = y, w = w, h = h, opts = opts }
             return file ~= nil and image_ok
         end,
-        dim = function(_, x, y, w, h) dimmed = { x = x, y = y, w = w, h = h } end,
+        dim = function(_i, x, y, w, h) dimmed = { x = x, y = y, w = w, h = h } end,
     }
 end
 

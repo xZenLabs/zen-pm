@@ -575,7 +575,7 @@ function Daemon:bundled_backend_candidates()
 end
 
 function Daemon:bundled_backend()
-    for _, candidate in ipairs(self:bundled_backend_candidates()) do
+    for _i, candidate in ipairs(self:bundled_backend_candidates()) do
         if path_exists(candidate) then
             return candidate
         end
@@ -616,7 +616,7 @@ function Daemon:desired_marker(source)
         "backend_source=" .. tostring(source or ""),
         "backend_signature=" .. file_signature(source),
     }
-    for _, companion in ipairs(self:bundled_backend_companions(source)) do
+    for _i, companion in ipairs(self:bundled_backend_companions(source)) do
         table.insert(marker, "backend_companion=" .. companion .. " " .. file_signature(companion))
     end
     return table.concat(marker, "\n") .. "\n"
@@ -656,7 +656,7 @@ function Daemon:stop_standalone_backend()
     end
     self:stop_tcp_backend(self:standalone_backend())
     self:stop_socket_backend(self:standalone_backend())
-    for _, candidate in ipairs(self:bundled_backend_candidates()) do
+    for _i, candidate in ipairs(self:bundled_backend_candidates()) do
         self:stop_tcp_backend(candidate)
         self:stop_socket_backend(candidate)
     end
@@ -668,7 +668,7 @@ function Daemon:stop_known_backends()
     if self:is_android() then
         return
     end
-    for _, candidate in ipairs(self:candidate_backends()) do
+    for _i, candidate in ipairs(self:candidate_backends()) do
         self:stop_tcp_backend(candidate)
         self:stop_socket_backend(candidate)
     end
@@ -680,7 +680,7 @@ function Daemon:stop_socket_backend(backend)
 end
 
 function Daemon:stop_tcp_backend(backend)
-    for _, port in ipairs({ Constants.PORT, legacy_tcp_port }) do
+    for _i, port in ipairs({ Constants.PORT, legacy_tcp_port }) do
         os.execute("pkill -f " .. Util.sh_quote(backend .. " serve --port " .. port) .. " >/dev/null 2>&1")
     end
 end
@@ -741,14 +741,14 @@ function Daemon:ensure_backend_files()
     local backend = self:standalone_backend()
     local marker = self:desired_marker(source)
     local changed = dirs_missing or read_all(self:standalone_marker()) ~= marker or not path_exists(backend)
-    for _, companion in ipairs(self:bundled_backend_companions(source)) do
+    for _i, companion in ipairs(self:bundled_backend_companions(source)) do
         if not path_exists(backend_dir .. "/" .. basename(companion)) then
             changed = true
         end
     end
     if not changed then
         os.execute("chmod +x " .. Util.sh_quote(backend))
-        for _, companion in ipairs(self:bundled_backend_companions(source)) do
+        for _i, companion in ipairs(self:bundled_backend_companions(source)) do
             os.execute("chmod +x " .. Util.sh_quote(backend_dir .. "/" .. basename(companion)))
         end
         self.backend_path = backend
@@ -786,7 +786,7 @@ function Daemon:candidate_backends()
     if platform == "kindle" then
         table.insert(candidates, "/mnt/us/ZenPM/backend/zenpm")
     end
-    for _, candidate in ipairs(self:bundled_backend_candidates()) do
+    for _i, candidate in ipairs(self:bundled_backend_candidates()) do
         table.insert(candidates, candidate)
     end
     if platform == "host" then
@@ -801,10 +801,10 @@ function Daemon:find_backend()
         return self.backend_path
     end
     local candidates = { self:standalone_backend() }
-    for _, candidate in ipairs(self:bundled_backend_candidates()) do
+    for _i, candidate in ipairs(self:bundled_backend_candidates()) do
         table.insert(candidates, candidate)
     end
-    for _, candidate in ipairs(candidates) do
+    for _i, candidate in ipairs(candidates) do
         if path_exists(candidate) then
             self.backend_path = candidate
             return candidate
@@ -878,7 +878,7 @@ function Daemon:start(prepared)
     local log_path = nil
     if backend == self:standalone_backend() or tostring(backend):find(self:bundled_backend_dir(), 1, true) == 1 then
         if backend ~= self:standalone_backend() and not self:is_pocketbook() then
-            local _, prep_err = self:ensure_backend_files()
+            local _i, prep_err = self:ensure_backend_files()
             if prep_err then
                 return false, prep_err
             end

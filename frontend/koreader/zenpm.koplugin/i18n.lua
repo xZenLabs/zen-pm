@@ -93,11 +93,11 @@ local function parse_po(path)
     f:close()
 
     local count = 0
-    for _ in pairs(translations) do
+    for _i in pairs(translations) do
         count = count + 1
     end
-    for _, msgs in pairs(contexts) do
-        for _ in pairs(msgs) do
+    for _i, msgs in pairs(contexts) do
+        for _j in pairs(msgs) do
             count = count + 1
         end
     end
@@ -190,7 +190,7 @@ local function install_wrapper(gettext, state)
             return gettext(msgid)
         end,
     }, {
-        __call = function(_, msgid)
+        __call = function(_i, msgid)
             return plugin_translations[msgid] or gettext(msgid)
         end,
         __index = gettext,

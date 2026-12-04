@@ -23,20 +23,20 @@ package.preload["i18n"] = function()
 end
 package.preload["dispatcher"] = function()
     return {
-        registerAction = function(_, name, action)
+        registerAction = function(_i, name, action)
             actions[name] = action
         end,
     }
 end
 package.preload["ui/uimanager"] = function()
     return {
-        nextTick = function(_, callback) scheduled = callback end,
-        quit = function(_, exit_code) return exit_code or 0 end,
+        nextTick = function(_i, callback) scheduled = callback end,
+        quit = function(_i, exit_code) return exit_code or 0 end,
     }
 end
 package.preload["ui/network/manager"] = function()
     return {
-        willRerunWhenConnected = function(_, callback)
+        willRerunWhenConnected = function(_i, callback)
             if network_connected then return false end
             network_retry_callback = callback
             return true
@@ -44,7 +44,7 @@ package.preload["ui/network/manager"] = function()
     }
 end
 package.preload["ui/widget/container/widgetcontainer"] = function()
-    return { extend = function(_, prototype) return prototype end }
+    return { extend = function(_i, prototype) return prototype end }
 end
 package.preload["ui/widget/iconwidget"] = function() return { init = function() end } end
 package.preload["gettext"] = function()

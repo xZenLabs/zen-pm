@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -159,6 +160,45 @@ func TestReaderBackdropBacksOffWithoutRetryAfter(t *testing.T) {
 		// Let the wait run out, keeping how long it was.
 		_, step := readRetryAfter(retryPath)
 		writeRetryAfter(retryPath, time.Now().Add(-time.Second), step)
+	}
+}
+
+func TestReaderBackdropSuccessKeepsALimitRecordedMeanwhile(t *testing.T) {
+	cacheDir := t.TempDir()
+	retryPath := readerBackdropRetryPath(cacheDir)
+	// A wait that is over is on record when the API request starts.
+	writeRetryAfter(retryPath, time.Now().Add(-time.Second), 5*time.Minute)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A thumbnail runs into the limit again while this request is in flight.
+		limit := &httpdiag.StatusError{StatusCode: http.StatusTooManyRequests}
+		noteReaderBackdropLimit(retryPath, limit, 5*time.Minute, time.Now())
+		fmt.Fprint(w, `{"images":[{"id":"one"}]}`)
+	}))
+	defer srv.Close()
+
+	if _, err := readerBackdropGet(cacheDir, srv.URL+"/api/images", "page=1", decodesAs[readerBackdropResponse]); err != nil {
+		t.Fatal(err)
+	}
+	if until, step := readRetryAfter(retryPath); !time.Now().Before(until) || step != 10*time.Minute {
+		t.Fatalf("after a success, the limit recorded meanwhile ends at %s with step %s; want it kept, with a 10 minute step", until, step)
+	}
+}
+
+func TestReaderBackdropRetryDeadlineKeepsFractionalSeconds(t *testing.T) {
+	retryPath := readerBackdropRetryPath(t.TempDir())
+	whole := time.Now().Add(time.Minute).Truncate(time.Second)
+	want := whole.Add(900 * time.Millisecond)
+	writeRetryAfter(retryPath, want, 0)
+	if until, _ := readRetryAfter(retryPath); !until.Equal(want) {
+		t.Fatalf("recorded wait ends at %s, want %s", until.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	}
+
+	// A record an earlier version wrote, in whole seconds, still reads.
+	if err := os.WriteFile(retryPath, []byte(whole.UTC().Format(time.RFC3339)+" 300"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if until, step := readRetryAfter(retryPath); !until.Equal(whole) || step != 5*time.Minute {
+		t.Fatalf("whole-second record reads as %s with step %s", until, step)
 	}
 }
 
@@ -408,6 +448,63 @@ func TestRefreshDoesNotRestoreASourceRemovedMeanwhile(t *testing.T) {
 	// Only the installed image keeps its entry: uninstalling needs it.
 	if strings.Join(ids, ",") != "plugin,readerbackdrop-installed" {
 		t.Fatalf("catalog after removing the source during a refresh = %v", ids)
+	}
+}
+
+func TestRefreshKeepsReaderBackdropWhenSourcesCannotBeRead(t *testing.T) {
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(st)
+	// Renaming the table makes reading the sources fail while the catalog can
+	// still be written.
+	renameTable := func(from, to string) error {
+		db, err := sql.Open("sqlite", st.SQLiteDB)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		_, err = db.Exec("ALTER TABLE " + from + " RENAME TO " + to)
+		return err
+	}
+	broken := make(chan error, 1)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The sources become unreadable while the refresh is fetching them.
+		broken <- renameTable("repos", "repos_unreadable")
+		fmt.Fprint(w, `{"packages":[{"id":"plugin","name":"Plugin","version":"1.0.0"}]}`)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"images":[{"id":"popular","title":"Popular"}]}`)
+	}))
+	defer srv.Close()
+	if err := st.WriteRepos([]state.RepoEntry{
+		{Name: "Other", URL: other.URL},
+		{Name: "ReaderBackdrop", URL: srv.URL},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]state.CatalogEntry{{ID: "readerbackdrop-loaded", Repo: "ReaderBackdrop"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	refreshErr := m.Refresh()
+	if err := <-broken; err != nil {
+		t.Fatal(err)
+	}
+	if err := renameTable("repos_unreadable", "repos"); err != nil {
+		t.Fatal(err)
+	}
+	var partial *RefreshError
+	if refreshErr == nil || errors.As(refreshErr, &partial) {
+		t.Fatalf("refresh error = %v; want the failure to read the sources", refreshErr)
+	}
+	// ReaderBackdrop may still be configured, so its loaded pages stay.
+	catalog, err := m.ReadCatalog()
+	if err != nil || len(catalog) != 1 || catalog[0].ID != "readerbackdrop-loaded" {
+		t.Fatalf("catalog after a refresh that could not read the sources = %#v, %v", catalog, err)
 	}
 }
 

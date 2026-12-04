@@ -86,7 +86,7 @@ local function label_prefix()
     while width < target_width do
         local next_text
         local next_width = width
-        for _, spacer in ipairs(spacers) do
+        for _i, spacer in ipairs(spacers) do
             local candidate = text .. spacer
             local candidate_width = text_width(candidate, face)
             if candidate_width <= target_width and candidate_width > next_width then

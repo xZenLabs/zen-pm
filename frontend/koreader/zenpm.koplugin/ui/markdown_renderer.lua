@@ -67,7 +67,7 @@ local function visible_length(value)
         :gsub(PTF_HEADER, "")
         :gsub(PTF_BOLD_START, "")
         :gsub(PTF_BOLD_END, "")
-    local _, count = value:gsub("[^\128-\191]", "")
+    local _i, count = value:gsub("[^\128-\191]", "")
     return count
 end
 
@@ -78,8 +78,8 @@ local function trim_url_punctuation(value)
         local last = url:sub(-1)
         local trim = last:match("[%.,;:!%?\"']") ~= nil or last == "]" or last == "}"
         if last == ")" then
-            local _, opens = url:gsub("%(", "")
-            local _, closes = url:gsub("%)", "")
+            local _i, opens = url:gsub("%(", "")
+            local _j, closes = url:gsub("%)", "")
             trim = closes > opens
         end
         if not trim then break end
@@ -260,7 +260,7 @@ local function queue_prepared_image_poll(view, ref)
             local changed = false
             local pending = false
             for pending_ref in pairs(state.refs) do
-                local _, _, is_pending = prepared_image_file(pending_ref)
+                local _i, _j, is_pending = prepared_image_file(pending_ref)
                 if is_pending then
                     pending = true
                 else
@@ -287,7 +287,7 @@ end
 local function table_row(cells, base_url, column_width, bold)
     local row = { cells = {}, bold = bold }
     local row_height = 1
-    for _, cell in ipairs(cells) do
+    for _i, cell in ipairs(cells) do
         local text, links = Renderer.inline_text(cell, base_url)
         local lines, line_height = P.paragraph_metrics(text, column_width, "mono", { bold = bold, line_height = 0.1 })
         row_height = math.max(row_height, math.max(line_height, lines * line_height))
@@ -302,7 +302,7 @@ local function add_table(layout, block, base_url, width)
     local column_gap = Theme.scale(7)
     local column_width = math.max(1, math.floor((width - column_gap * (column_count - 1)) / column_count))
     local rows = { table_row(block.header, base_url, column_width, true) }
-    for _, cells in ipairs(block.rows) do
+    for _i, cells in ipairs(block.rows) do
         table.insert(rows, table_row(cells, base_url, column_width, false))
     end
 
@@ -375,7 +375,7 @@ end
 function Renderer.render(view, bb, blocks, base_url, image_base_url, x, y, width, height, scroll, image_refs)
     local gap = Theme.scale(10)
     local layout = {}
-    for _, block in ipairs(blocks) do
+    for _i, block in ipairs(blocks) do
         if block.kind == "rule" then
             table.insert(layout, { kind = "rule", h = Theme.scale(1) })
         elseif block.kind == "image" then

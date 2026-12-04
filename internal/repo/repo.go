@@ -175,7 +175,14 @@ func (m *Manager) Refresh() error {
 	// Checked under the lock: the source can be added or removed, and a page
 	// loaded, while the fetches above run.
 	_, sourceErr := m.readerBackdropSource()
-	if sourceErr != nil {
+	sourceRemoved := errors.Is(sourceErr, errReaderBackdropNotConfigured)
+	if sourceErr != nil && !sourceRemoved {
+		// The source may still be configured: leave the catalog as it is
+		// rather than write it without the source's entries.
+		m.catalogMu.Unlock()
+		return fmt.Errorf("read repositories: %w", sourceErr)
+	}
+	if sourceRemoved {
 		// Remove has pruned the catalog, so what was fetched or kept for the
 		// source must not bring its entries back. Installed images return below.
 		all = slices.DeleteFunc(all, func(entry *CatalogEntry) bool {
@@ -187,7 +194,7 @@ func (m *Manager) Refresh() error {
 		present[entry.ID] = true
 	}
 	for _, entry := range latest {
-		if sourceErr == nil && entry != nil && IsReaderBackdropRepo(entry.Repo, "") && !present[entry.ID] {
+		if !sourceRemoved && entry != nil && IsReaderBackdropRepo(entry.Repo, "") && !present[entry.ID] {
 			all = append(all, entry)
 			present[entry.ID] = true
 		}
@@ -221,6 +228,10 @@ func (m *Manager) Refresh() error {
 	return nil
 }
 
+// errReaderBackdropNotConfigured tells a source that is not there apart from
+// repositories that could not be read.
+var errReaderBackdropNotConfigured = errors.New("ReaderBackdrop source is not configured")
+
 func (m *Manager) readerBackdropSource() (state.RepoEntry, error) {
 	repositories, err := m.st.ReadRepos()
 	if err != nil {
@@ -231,7 +242,7 @@ func (m *Manager) readerBackdropSource() (state.RepoEntry, error) {
 			return source, nil
 		}
 	}
-	return state.RepoEntry{}, errors.New("ReaderBackdrop source is not configured")
+	return state.RepoEntry{}, errReaderBackdropNotConfigured
 }
 
 // LoadReaderBackdropPage adds one public API page to the local catalog.

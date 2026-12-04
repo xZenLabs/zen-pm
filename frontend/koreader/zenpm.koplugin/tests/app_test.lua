@@ -27,11 +27,11 @@ package.preload["apps/reader/readerui"] = function() return {} end
 package.preload["apps/filemanager/filemanager"] = function() return {} end
 package.preload["socket"] = function() return {} end
 package.preload["ui/event"] = function()
-    return { new = function(_, name) return name end }
+    return { new = function(_i, name) return name end }
 end
 package.preload["ui/network/manager"] = function()
     return {
-        willRerunWhenConnected = function(_, callback)
+        willRerunWhenConnected = function(_i, callback)
             if network_connected then return false end
             network_retry_callback = callback
             return true
@@ -41,16 +41,16 @@ end
 package.preload["ui/uimanager"] = function()
     return {
         show = function() end,
-        nextTick = function(_, callback)
+        nextTick = function(_i, callback)
             if queued_ticks then
                 table.insert(queued_ticks, callback)
             else
                 callback()
             end
         end,
-        scheduleIn = function(_, _, callback) callback() end,
+        scheduleIn = function(_i, _j, callback) callback() end,
         forceRePaint = function() table.insert(restart_actions, "paint") end,
-        broadcastEvent = function(_, event) table.insert(restart_actions, event) end,
+        broadcastEvent = function(_i, event) table.insert(restart_actions, event) end,
     }
 end
 package.preload["gettext"] = function() return function(value) return value end end
@@ -64,11 +64,11 @@ package.preload["device"] = function()
         screen = { getWidth = function() return 600 end, getHeight = function() return 800 end },
         supportsScreensaver = function() return device_supports_screensaver end,
         canOpenLink = function() return true end,
-        openLink = function(_, url) browser_url = url end,
+        openLink = function(_i, url) browser_url = url end,
     }
 end
 package.preload["ui/widget/qrmessage"] = function()
-    return { new = function(_, options) return options end }
+    return { new = function(_i, options) return options end }
 end
 package.preload["ui/app_view"] = function() return {} end
 package.preload["bugreporter"] = function() return {} end
@@ -127,7 +127,7 @@ package.preload["ui/modals"] = function()
             modal_rows = rows
             modal_options = options
         end,
-        package_modify = function(_, callbacks)
+        package_modify = function(_i, callbacks)
             package_modify_callbacks = callbacks
         end,
         ignore_updates = function(pkg, ignore_all_callback, ignore_version_callback)
@@ -177,7 +177,7 @@ package.preload["models"] = function()
         is_direct_asset_package = models.is_direct_asset_package,
         has_version_history = function(pkg) return pkg and pkg.versions_url ~= nil end,
         find_package = function(packages, id)
-            for _, pkg in ipairs(packages or {}) do
+            for _i, pkg in ipairs(packages or {}) do
                 if pkg.id == id then return pkg end
             end
         end,
@@ -203,9 +203,9 @@ package.preload["models"] = function()
         filter_kindle_scriptlets = function(packages, show)
             if show then return packages end
             local visible = {}
-            for _, pkg in ipairs(packages or {}) do
+            for _i, pkg in ipairs(packages or {}) do
                 local kindle = false
-                for _, platform in ipairs(pkg.platforms or {}) do
+                for _j, platform in ipairs(pkg.platforms or {}) do
                     kindle = kindle or platform == "kindle" or platform == "kindleforge"
                 end
                 if pkg.repo ~= "KindleForge" and not kindle then
@@ -227,12 +227,12 @@ local updater_stub = {
     update = function()
         return true, "1.2.4-beta3"
     end,
-    install_kindle_standalone = function(_, _, allow_prerelease, force_refresh)
+    install_kindle_standalone = function(_i, _j, allow_prerelease, force_refresh)
         assert(not allow_prerelease)
         assert(force_refresh)
         return true, "1.3.0"
     end,
-    reinstall = function(_, _, tag, allow_prerelease, force_refresh)
+    reinstall = function(_i, _j, tag, allow_prerelease, force_refresh)
         updater_reinstall_requests = updater_reinstall_requests + 1
         assert(tag == "v1.2.3")
         assert(allow_prerelease)
@@ -273,8 +273,8 @@ package.preload["luasettings"] = function()
     return {
         open = function()
             return {
-                readSetting = function(_, key) return settings[key] end,
-                saveSetting = function(_, key, value) settings[key] = value end,
+                readSetting = function(_i, key) return settings[key] end,
+                saveSetting = function(_i, key, value) settings[key] = value end,
                 flush = function() end,
             }
         end,
@@ -338,7 +338,7 @@ do
         readme_image_queue = { "one", "two" },
         readme_image_pending = { one = true, two = true },
         readme_image_loading = true,
-        image_file_for = function(_, value) table.insert(loaded, value) end,
+        image_file_for = function(_i, value) table.insert(loaded, value) end,
         refresh = function() refreshes = refreshes + 1 end,
     }, { __index = App })
     image_app:load_next_readme_image()
@@ -355,7 +355,7 @@ do
         package_image_pending = {},
         package_image_loading = false,
         cached_image_file = function() return nil, false end,
-        image_file_for = function(_, value)
+        image_file_for = function(_i, value)
             table.insert(loaded, value)
             if #loaded > 1 then return "wallpaper.jpg" end
         end,
@@ -382,7 +382,7 @@ do
     assert(refreshes == 1 and not image_app.package_image_loading)
 
     image_app.state.show_readme_images = false
-    for _, category in ipairs({ "screensavers", "wallpapers" }) do
+    for _i, category in ipairs({ "screensavers", "wallpapers" }) do
         local image_asset = { category = category, icon_url = "https://example.test/preview.jpg" }
         local preview, preview_is_icon = image_app:package_icon_file(image_asset)
         assert(preview == "assets/" .. category .. ".svg" and preview_is_icon and #loaded == 2)
@@ -421,16 +421,16 @@ do
         },
         package_action_failure_stats = function() return 0 end,
         poll_package_action = function() end,
-        run_update_task = function(_, _, _, callback)
+        run_update_task = function(_i, _j, _k, callback)
             table.insert(events, "self-update")
             callback(false)
         end,
     }, { __index = App })
-    UIManager.close = function(_, view)
+    UIManager.close = function(_i, view)
         assert(view == app.view)
         table.insert(events, "hide")
     end
-    UIManager.show = function(_, view)
+    UIManager.show = function(_i, view)
         assert(view == app.view and app.plugin == browser_plugin)
         table.insert(events, "show")
     end
@@ -447,7 +447,7 @@ do
                 table.insert(events, "save and close")
                 ReaderUI.instance = nil
             end,
-            showFileManager = function(_, file)
+            showFileManager = function(_i, file)
                 assert(file == "/books/test.epub" and ReaderUI.instance == nil)
                 FileManager.instance = { zenpm = browser_plugin }
             end,
@@ -483,7 +483,7 @@ do
 
     -- A book that cannot be closed fails the action; the app comes back, in
     -- the reader it never left, and is free for the next action.
-    UIManager.show = function(_, view)
+    UIManager.show = function(_i, view)
         assert(view == app.view and app.plugin.ui.menu == reader_menu)
         table.insert(events, "show")
     end
@@ -509,11 +509,11 @@ local wallabag_url
 local pluginloader = require("pluginloader")
 table.insert(pluginloader.loaded_plugins, {
     path = "/tmp/wallabag.koplugin",
-    onAddWallabagArticle = function(_, url) wallabag_url = url end,
+    onAddWallabagArticle = function(_i, url) wallabag_url = url end,
 })
 App.open_external_link({
     plugin = { ui = { link = {
-        onGoToExternalLink = function(_, url) reader_link_url = url end,
+        onGoToExternalLink = function(_i, url) reader_link_url = url end,
     } } },
 }, "https://example.com/fallback")
 assert(reader_link_url == nil)
@@ -530,7 +530,7 @@ assert(browser_url == "https://example.com/fallback")
 table.remove(pluginloader.loaded_plugins)
 App.open_external_link({ plugin = { ui = {} } }, "https://example.com/no-wallabag")
 assert(#modal_rows == 2)
-for _, row in ipairs(modal_rows) do
+for _i, row in ipairs(modal_rows) do
     assert(row.text ~= "Add to Wallabag")
 end
 
@@ -538,7 +538,7 @@ do (function()
     local UIManager = require("ui/uimanager")
     local old_show = UIManager.show
     local shown
-    UIManager.show = function(_, widget) shown = widget end
+    UIManager.show = function(_i, widget) shown = widget end
     assert(App.can_show_qr_code() == true)
     assert(App.show_qr_code({}, "https://github.com/o/home") == true)
     assert(shown.text == "https://github.com/o/home" and shown.width == 600 and shown.height == 800)
@@ -573,7 +573,7 @@ app.state.alpha_updates_unlocked = false
 app.state.update_version_taps = 0
 App.toggle_alpha_updates(app)
 assert(not app.state.alpha_updates)
-for _ = 1, 9 do
+for _i = 1, 9 do
     assert(not App.tap_update_version(app))
 end
 assert(App.tap_update_version(app))
@@ -642,7 +642,7 @@ local kindle_app = {
     },
     client = {
         list_repos = function() return true, { { name = "ZenLabs" } } end,
-        add_repo = function(_, name, url)
+        add_repo = function(_i, name, url)
             table.insert(kindle_repo_actions, { action = "add", name = name, url = url })
             return true
         end,
@@ -671,7 +671,7 @@ assert(kindle_app.settings_requires_reload and kindle_settings_refreshes == 1)
 kindle_app.client.list_repos = function()
     return true, { { name = "KindleForge", url = "https://kf.penguins184.xyz" } }
 end
-kindle_app.client.remove_repo = function(_, name)
+kindle_app.client.remove_repo = function(_i, name)
     table.insert(kindle_repo_actions, { action = "remove", name = name })
     return true
 end
@@ -749,7 +749,7 @@ assert(advanced_app.settings_origin.page == "home")
 local direct_release_action
 App.start_package_action({
     state = { direct_github = true },
-    prompt_default_package_version = function(_, _, _, action)
+    prompt_default_package_version = function(_i, _j, _k, action)
         direct_release_action = action
     end,
 }, {
@@ -788,7 +788,7 @@ local release_requests = 0
 local zenpm_versions = App.load_package_releases({
     state = { beta_updates = false },
     client = {
-        get_package_releases = function(_, id)
+        get_package_releases = function(_i, id)
             release_requests = release_requests + 1
             assert(id == "zenpm-koreader")
             return true, {
@@ -823,7 +823,7 @@ local direct_pkg = {
 local direct_release_app = {
     state = { beta_updates = false, direct_github = true },
     client = {
-        get_package_releases = function(_, _, direct)
+        get_package_releases = function(_i, _j, direct)
             assert(direct)
             direct_release_requests = direct_release_requests + 1
             return true, { releases = { { tag_name = "v1.3.0" }, { tag_name = "v1.4.0" } } }
@@ -873,7 +873,7 @@ App.prompt_latest_package_build({
             return true, { releases = {} }
         end,
     },
-    queue_package_action = function(_, _, action, asset)
+    queue_package_action = function(_i, _j, action, asset)
         source_fallback_action = { action = action, asset = asset }
     end,
 }, {
@@ -933,7 +933,7 @@ assert(logged_warnings[#logged_warnings]:find("could not load README", 1, true))
 assert(zenpm_versions[1].tag_name == "v1.2.3")
 
 do
-for _, case in ipairs({
+for _i, case in ipairs({
     { category = "plugins", tab = "readme" },
     { category = "koreaderpatches", tab = "patches" },
     { category = "iconpacks", tab = "iconpacks" },
@@ -948,7 +948,7 @@ for _, case in ipairs({
         ensure_backend = function() return true end,
         load_packages = function() return true, { pkg } end,
         client = {
-            get_package_readme = function(_, id)
+            get_package_readme = function(_j, id)
                 assert(id == "zenfm")
                 return true, { readme = "Package README" }, 200
             end,
@@ -987,7 +987,7 @@ local live_details_app = {
     ensure_backend = function() return true end,
     load_packages = function() return true, { catalog_pkg } end,
     client = {
-        get_package_releases = function(_, id, direct)
+        get_package_releases = function(_i, id, direct)
             assert(id == "reader" and direct)
             live_release_requests = live_release_requests + 1
             return true, { releases = {
@@ -1088,7 +1088,7 @@ local opened_app = {
         readme_cache = { reader = { readme = "Cached README" } },
     },
     client = {
-        refresh_repos = function(_, async)
+        refresh_repos = function(_i, async)
             assert(async == true)
             open_refreshes = open_refreshes + 1
             return true
@@ -1099,7 +1099,7 @@ local opened_app = {
             return true, { refreshing = open_status_polls == 2, ok = false }
         end,
     },
-    load_packages = function(_, check_updates, force, timeout)
+    load_packages = function(_i, check_updates, force, timeout)
         assert(not check_updates and force and timeout.total == 1)
         open_catalog_loads = open_catalog_loads + 1
         return open_catalog_loads > 1
@@ -1149,7 +1149,7 @@ local interrupted_catalog_app = {
 }
 local refresh_ui = require("ui/uimanager")
 local original_refresh_schedule = refresh_ui.scheduleIn
-refresh_ui.scheduleIn = function(_, _, callback) interrupted_catalog_callback = callback end
+refresh_ui.scheduleIn = function(_i, _j, callback) interrupted_catalog_callback = callback end
 App.refresh_catalog_on_open(interrupted_catalog_app)
 assert(interrupted_catalog_app.catalog_refreshing)
 App.refresh_catalog_on_open(interrupted_catalog_app)
@@ -1170,7 +1170,7 @@ local reload_tab
 local reload_full_refresh
 App.reload_current_page({
     state = { page = "home", active_tab = "home" },
-    navigate = function(_, tab, full_refresh)
+    navigate = function(_i, tab, full_refresh)
         reload_tab = tab
         reload_full_refresh = full_refresh
     end,
@@ -1206,7 +1206,7 @@ assert(quit_calls == 1)
 local navigation_refreshes = {}
 local navigation_app = {
     view = {
-        refresh = function(_, full_refresh)
+        refresh = function(_i, full_refresh)
             table.insert(navigation_refreshes, full_refresh)
         end,
     },
@@ -1220,7 +1220,7 @@ assert(navigation_refreshes[2] == false)
 do
     local tabs = dofile(root .. "/zenpm_constants.lua").TABS
     assert(#tabs == 4)
-    for _, tab in ipairs(tabs) do assert(tab.id ~= "changes") end
+    for _i, tab in ipairs(tabs) do assert(tab.id ~= "changes") end
 
     local list_app = App:new({})
     assert(list_app.state.sorts.search == "published_at_desc")
@@ -1305,7 +1305,7 @@ do
     assert(list_app.state.installed_folder == nil and #list_app.state.visible_packages == 2)
     list_app:prompt_sort("installed")
     assert(#modal_rows == 4 and modal_rows[1].text == "Name (A-Z)" and modal_rows[1].checked_func())
-    for _, category in ipairs({ "screensavers", "wallpapers" }) do
+    for _i, category in ipairs({ "screensavers", "wallpapers" }) do
         list_app.state.current_category = { id = category }
         list_app:prompt_sort("category")
         assert(modal_rows[1].text == "Downloads" and modal_rows[1].icon == "download")
@@ -1371,7 +1371,7 @@ assert(backend_start_sequence[2] == "ready")
 local UIManager = require("ui/uimanager")
 local original_schedule_in = UIManager.scheduleIn
 local backend_health_callback
-UIManager.scheduleIn = function(_, delay, callback)
+UIManager.scheduleIn = function(_i, delay, callback)
     assert(delay == 60)
     backend_health_callback = callback
 end
@@ -1383,7 +1383,7 @@ local backend_health_app = {
     state = {},
     daemon = {
         is_android = function() return true end,
-        health_matches = function(_, data) return data and data.version == "1.2.3" end,
+        health_matches = function(_i, data) return data and data.version == "1.2.3" end,
     },
     client = {
         health = function()
@@ -1397,7 +1397,7 @@ local backend_health_app = {
     refresh = function() end,
     schedule_plugin_scan_after_open = function() end,
     refresh_catalog_on_open = function() end,
-    set_loading = function(_, message) backend_health_loading = message end,
+    set_loading = function(_i, message) backend_health_loading = message end,
     start_backend_then_reload = function() backend_health_restarts = backend_health_restarts + 1 end,
 }
 App.backend_started(backend_health_app, { version = "1.2.3" })
@@ -1456,7 +1456,7 @@ assert(modal_title == "ZenPM")
 assert(#modal_rows == 5)
 assert(modal_rows[2].text == "Sources")
 assert(modal_rows[3].text == "Report a Bug")
-for _, row in ipairs(modal_rows) do
+for _i, row in ipairs(modal_rows) do
     assert(row.text ~= "About" and row.text ~= "Update")
 end
 modal_rows[2].callback()
@@ -1489,7 +1489,7 @@ assert(not trapper_required)
 package.preload["ui/trapper"] = function()
     trapper_required = true
     return {
-        wrap = function(_, callback) callback() end,
+        wrap = function(_i, callback) callback() end,
     }
 end
 package.loaded["ui/trapper"] = nil
@@ -1513,8 +1513,8 @@ assert(trapper_required)
 local forced_subprocess_runs = 0
 package.preload["ui/trapper"] = function()
     return {
-        wrap = function(_, callback) callback() end,
-        dismissableRunInSubprocess = function(_, task)
+        wrap = function(_i, callback) callback() end,
+        dismissableRunInSubprocess = function(_i, task)
             forced_subprocess_runs = forced_subprocess_runs + 1
             return true, task()
         end,
@@ -1543,16 +1543,16 @@ do
     local old_schedule, old_unschedule = UIManager.scheduleIn, UIManager.unschedule
     local old_trapper = package.loaded["ui/trapper"]
     local deadline, removed, dismissed
-    UIManager.scheduleIn = function(_, delay, callback)
+    UIManager.scheduleIn = function(_i, delay, callback)
         assert(delay == 30)
         deadline = callback
     end
-    UIManager.unschedule = function(_, callback) removed = callback end
-    for _, outcome in ipairs({ "timeout", "success", "cancel" }) do
+    UIManager.unschedule = function(_i, callback) removed = callback end
+    for _i, outcome in ipairs({ "timeout", "success", "cancel" }) do
         deadline, removed, dismissed = nil, nil, false
         package.loaded["ui/trapper"] = {
-            wrap = function(_, callback) callback() end,
-            dismissableRunInSubprocess = function(_, task, widget)
+            wrap = function(_j, callback) callback() end,
+            dismissableRunInSubprocess = function(_j, task, widget)
                 widget.dismiss_callback = function() dismissed = true end
                 if outcome == "timeout" then
                     assert(deadline, "update checks need a deadline even when DNS hangs")
@@ -1592,7 +1592,7 @@ App.apply_kindle_homepage_install({
     busy = false,
     state = { beta_updates = false },
     daemon = {},
-    run_update_task = function(_, task, _, callback, force_in_process)
+    run_update_task = function(_i, task, _j, callback, force_in_process)
         homepage_forced_in_process = force_in_process
         local called, ok, result = task()
         callback(true, called, ok, result)
@@ -1617,7 +1617,7 @@ local scriptlet_app = {
             return true, {}
         end,
     },
-    queue_package_action = function(_, _, action, asset, opts)
+    queue_package_action = function(_i, _j, action, asset, opts)
         scriptlet_action = { action = action, asset = asset, opts = opts }
     end,
 }
@@ -1626,7 +1626,7 @@ local scriptlet = {
     platforms = { "kindle" },
     versions_url = "https://repo.example/packages/kindle/browser/versions.json",
 }
-for _, action in ipairs({ "install", "reinstall", "uninstall" }) do
+for _i, action in ipairs({ "install", "reinstall", "uninstall" }) do
     App.start_package_action(scriptlet_app, scriptlet, action)
     assert(scriptlet_asset_requests == 0)
     assert(scriptlet_action.action == action)
@@ -1646,7 +1646,7 @@ App.start_package_action({
         end,
     },
     choose_package_asset = App.choose_package_asset,
-    queue_package_action = function(_, _, action, asset, opts)
+    queue_package_action = function(_i, _j, action, asset, opts)
         selected_update_build = { action = action, asset = asset, release = opts.release }
     end,
 }, { id = "reader" }, "update", nil, { release = "v1.2.3" })
@@ -1701,7 +1701,7 @@ assert(simple_queue_opened == 1)
 assert(modal_message == nil)
 
 local expected_queue_opens = simple_queue_opened
-for _, action in ipairs({ "install", "reinstall", "downgrade", "uninstall" }) do
+for _i, action in ipairs({ "install", "reinstall", "downgrade", "uninstall" }) do
     simple_queue_app.state.queue = {}
     assert(App.queue_package_action(simple_queue_app, {
         id = "book-browser",
@@ -1736,7 +1736,7 @@ assert(advanced_queue_refreshed == 1)
 assert(modal_message == "Added to Queue")
 
 simple_queue_app.state.queue = {}
-for _, action in ipairs({ "uninstall", "install", "uninstall", "reinstall", "uninstall" }) do
+for _i, action in ipairs({ "uninstall", "install", "uninstall", "reinstall", "uninstall" }) do
     assert(App.queue_package_action(simple_queue_app, scriptlet, action))
     assert(#simple_queue_app.state.queue == 1)
     assert(simple_queue_app.state.queue[1].action == action)
@@ -1756,7 +1756,7 @@ App.apply_update({
     state = { beta_updates = true },
     daemon = {
         is_android = function() return true end,
-        request_android_update = function(_, allow_prerelease)
+        request_android_update = function(_i, allow_prerelease)
             companion_update_requests = companion_update_requests + 1
             companion_update_prerelease = allow_prerelease
             return true
@@ -1772,7 +1772,7 @@ App.apply_update({
     start_backend_then_reload = function()
         reinstalled_backend_restarts = reinstalled_backend_restarts + 1
     end,
-    run_update_task = function(_, task, _, callback)
+    run_update_task = function(_i, task, _j, callback)
         local called, ok, result = task()
         callback(true, called, ok, result)
     end,
@@ -1804,7 +1804,7 @@ App.apply_update({
     start_backend_then_reload = function()
         updated_backend_restarts = updated_backend_restarts + 1
     end,
-    run_update_task = function(_, task, _, callback)
+    run_update_task = function(_i, task, _j, callback)
         local called, ok, result = task()
         callback(true, called, ok, result)
     end,
@@ -1823,12 +1823,12 @@ App.apply_update({
         is_android = function() return false end,
     },
     client = {
-        post_log = function(_, message)
+        post_log = function(_i, message)
             persisted_update_failure = message
             return true
         end,
     },
-    run_update_task = function(_, _, _, callback)
+    run_update_task = function(_i, _j, _k, callback)
         callback(true, true, false, "attempt to call a nil value")
     end,
 }, function(...)
@@ -1841,7 +1841,7 @@ assert(logged_warnings[#logged_warnings] == persisted_update_failure)
 
 local selected_zenpm_release
 App.confirm_package_version({
-    queue_self_reinstall = function(_, _, release)
+    queue_self_reinstall = function(_i, _j, release)
         selected_zenpm_release = release
     end,
 }, { id = "zenpm-koreader", installed = true }, "v1.2.3", "reinstall")
@@ -1850,7 +1850,7 @@ assert(selected_zenpm_release == "v1.2.3")
 local scriptlet_install_action
 App.perform_package_action({
     state = {},
-    confirm_package_action = function(_, _, action) scriptlet_install_action = action end,
+    confirm_package_action = function(_i, _j, action) scriptlet_install_action = action end,
     prompt_default_package_version = function() error("scriptlets must not open the version picker") end,
 }, scriptlet)
 assert(scriptlet_install_action == "install")
@@ -1860,9 +1860,9 @@ do
     local app = {
         state = { page = "installed", advanced = true },
         package_icon_file = function() return nil end,
-        confirm_package_action = function(_, _, action) selected_action = action end,
+        confirm_package_action = function(_i, _j, action) selected_action = action end,
     }
-    for _, platform in ipairs({ "kindle", "kindleforge" }) do
+    for _i, platform in ipairs({ "kindle", "kindleforge" }) do
         local pkg = { id = "scriptlet", installed = true, platforms = { platform } }
         App.perform_package_action(app, pkg)
         assert(package_modify_callbacks.reinstall)
@@ -1882,7 +1882,7 @@ end
 local wallpaper_install_action
 App.perform_package_action({
     state = { direct_github = true },
-    confirm_package_action = function(_, _, action) wallpaper_install_action = action end,
+    confirm_package_action = function(_i, _j, action) wallpaper_install_action = action end,
     prompt_default_package_version = function() error("wallpapers must not open the version picker") end,
 }, {
     id = "wallpaper-clouds",
@@ -1897,7 +1897,7 @@ local wallpaper_direct_github
 App.run_package_action({
     state = { direct_github = true },
     client = {
-        package_action = function(_, _, _, _, _, direct_github)
+        package_action = function(_i, _j, _k, _l, _m, direct_github)
             wallpaper_direct_github = direct_github
             return true
         end,
@@ -1917,7 +1917,7 @@ App.perform_package_action({
     state = { page = "installed", active_tab = "installed", advanced = true },
     package_icon_file = function() return nil end,
     prompt_package_updates = function() ignored_updates_toggled = ignored_updates_toggled + 1 end,
-    confirm_package_action = function(_, _, action) regular_zenpm_action = action end,
+    confirm_package_action = function(_i, _j, action) regular_zenpm_action = action end,
 }, {
     id = "zenpm-koreader",
     name = "ZenPM",
@@ -1943,7 +1943,7 @@ assert(ignored_updates_toggled == 1)
 local simple_update_action
 App.perform_package_action({
     state = { page = "installed", active_tab = "installed", advanced = false },
-    confirm_package_action = function(_, _, action) simple_update_action = action end,
+    confirm_package_action = function(_i, _j, action) simple_update_action = action end,
 }, {
     id = "reader",
     installed = true,
@@ -1956,12 +1956,12 @@ local removed_queued_updates = {}
 local queue_modify_app = {
     state = { queue_running = false },
     package_icon_file = function() return nil end,
-    prompt_package_updates = function(_, _, ignored_callback)
+    prompt_package_updates = function(_i, _j, ignored_callback)
         queued_updates_toggled = queued_updates_toggled + 1
         ignored_callback()
         return true
     end,
-    remove_queue_entry = function(_, entry)
+    remove_queue_entry = function(_i, entry)
         table.insert(removed_queued_updates, entry)
         return false
     end,
@@ -2001,7 +2001,7 @@ local ignored_app = {
         packages = { ignored_pkg },
     },
     client = {
-        set_package_updates_ignored = function(_, id, ignored)
+        set_package_updates_ignored = function(_i, id, ignored)
             table.insert(ignored_requests, { id = id, ignored = ignored })
             return true
         end,
@@ -2021,7 +2021,7 @@ assert(ignored_refreshes == 2)
 local prompted_updates = {}
 local prompt_pkg = { id = "Reader", installed = true, update_available = true, latest_version = "1.1.0" }
 local prompt_app = {
-    set_package_updates_ignored = function(_, pkg, ignored, ignored_version)
+    set_package_updates_ignored = function(_i, pkg, ignored, ignored_version)
         table.insert(prompted_updates, { pkg = pkg, ignored = ignored, ignored_version = ignored_version })
         return true
     end,
@@ -2060,7 +2060,7 @@ local bulk_app = {
             return true, {}
         end,
     },
-    queue_package_action = function(_, pkg, action, asset)
+    queue_package_action = function(_i, pkg, action, asset)
         table.insert(bulk_queued, pkg.id .. ":" .. action .. (asset and ":" .. asset or ""))
         return true
     end,
@@ -2102,8 +2102,8 @@ pluginloader._discover = function()
     return { { name = "zen_ui", path = "/tmp/zen_ui.koplugin" } }
 end
 _G.G_reader_settings = {
-    readSetting = function(_, key) return reader_settings[key] end,
-    saveSetting = function(_, key, value) reader_settings[key] = value end,
+    readSetting = function(_i, key) return reader_settings[key] end,
+    saveSetting = function(_i, key, value) reader_settings[key] = value end,
     flush = function() end,
 }
 
@@ -2228,7 +2228,7 @@ local image_batch = {
 }
 local image_operations = {}
 local image_batch_finished = false
-image_app.run_package_action = function(_, pkg, action, _, _, options)
+image_app.run_package_action = function(_i, pkg, action, _j, _k, options)
     table.insert(image_operations, pkg.id .. ":" .. action)
     options.on_result(pkg ~= failed_image, pkg == failed_image and "download failed" or nil)
 end
@@ -2293,7 +2293,7 @@ local original_io_open = io.open
 io.open = function(path, mode)
     assert(path == "/koreader/resources/screensavers/books.png" and mode == "rb")
     return {
-        read = function(_, count)
+        read = function(_i, count)
             assert(count == 26)
             return "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\1\0\0\0\1\8\6"
         end,
@@ -2453,7 +2453,7 @@ local queue_app = {
     },
     queue_count = function(self) return #self.state.queue end,
     confirm_queue = App.confirm_queue,
-    prepare_queue_assets = function(_, operations)
+    prepare_queue_assets = function(_i, operations)
         queued_operations = operations
     end,
     refresh = function() end,
@@ -2484,9 +2484,9 @@ local queued_self_batch = {
 }
 local queued_self_completed = false
 local queued_self_app = {
-    apply_update = function(_, callback) callback(true, "1.2.3") end,
-    remove_queue_entry = function(_, entry) assert(entry == queued_self_entry) end,
-    run_next_queue_operation = function(_, batch)
+    apply_update = function(_i, callback) callback(true, "1.2.3") end,
+    remove_queue_entry = function(_i, entry) assert(entry == queued_self_entry) end,
+    run_next_queue_operation = function(_i, batch)
         queued_self_completed = batch.index == 2
     end,
 }
@@ -2511,18 +2511,18 @@ local uninstall_started = false
 local reinstalled_release
 local queued_reinstall_complete = false
 App.run_next_queue_operation({
-    run_package_action = function(_, _, action, _, _, opts)
+    run_package_action = function(_i, _j, action, _k, _l, opts)
         assert(action == "uninstall")
         uninstall_started = true
         opts.on_result(true)
     end,
-    apply_update = function(_, release, callback)
+    apply_update = function(_i, release, callback)
         assert(uninstall_started)
         reinstalled_release = release
         callback(true, "1.2.3")
     end,
-    remove_queue_entry = function(_, entry) assert(entry == queued_reinstall_entry) end,
-    run_next_queue_operation = function(_, batch)
+    remove_queue_entry = function(_i, entry) assert(entry == queued_reinstall_entry) end,
+    run_next_queue_operation = function(_i, batch)
         queued_reinstall_complete = batch.index == 2
     end,
 }, queued_reinstall_batch)
@@ -2551,18 +2551,18 @@ do
         busy = true,
         state = {},
         client = {
-            get_log = function(_, _, timeout)
+            get_log = function(_i, _j, timeout)
                 assert(timeout and timeout.total <= 1)
                 return responding, ""
             end,
-            list_packages = function(_, _, _, _, _, timeout)
+            list_packages = function(_i, _j, _k, _l, _m, timeout)
                 assert(timeout and timeout.total <= 1)
                 if not responding then return false, "timeout" end
                 return true, {{ id = "zlibrary-2", installed = true, installed_version = "1.0.49" }}
             end,
         },
     }, { __index = App })
-    polling_app.poll_package_action = function(_, op, attempt)
+    polling_app.poll_package_action = function(_i, op, attempt)
         next_poll = function() App.poll_package_action(polling_app, op, attempt) end
     end
     App.poll_package_action(polling_app, {
@@ -2596,12 +2596,12 @@ local plugin_poll_op
 App.run_package_action({
     package_action_failure_stats = function() return 0 end,
     client = {
-        package_action = function(_, id, action)
+        package_action = function(_i, id, action)
             assert(id == "zen-ui" and action == "install")
             return true, { operation_id = "op-42" }
         end,
     },
-    poll_package_action = function(_, op, attempt)
+    poll_package_action = function(_i, op, attempt)
         plugin_poll_op = op
         assert(attempt == 1)
     end,
@@ -2627,7 +2627,7 @@ do
         busy = true,
         state = {},
         client = {
-            package_operation = function(_, id, timeout)
+            package_operation = function(_i, id, timeout)
                 assert(id == "op-42" and timeout.total <= 1)
                 status_calls = status_calls + 1
                 return true, { status = statuses[status_calls] }
@@ -2639,7 +2639,7 @@ do
         end,
         package_action_failure_detail = function() error("log polling should not run") end,
     }, { __index = App })
-    operation_app.poll_package_action = function(_, op, attempt)
+    operation_app.poll_package_action = function(_i, op, attempt)
         next_poll = function() App.poll_package_action(operation_app, op, attempt) end
     end
     App.poll_package_action(operation_app, {
@@ -2715,7 +2715,7 @@ assert(not App.package_action_succeeded({}, {
 
 -- Older backends must not count an existing stable build as a completed alpha install.
 do
-    for _, action in ipairs({ "install", "update", "downgrade", "reinstall" }) do
+    for _i, action in ipairs({ "install", "update", "downgrade", "reinstall" }) do
         local op = { action = action, target_version = "4.0.0-alpha16" }
         assert(not App.package_action_succeeded({}, op, {
             installed = true, installed_version = "4.0.0",
@@ -2724,7 +2724,7 @@ do
             installed = true, installed_version = "v4.0.0-alpha16",
         }))
     end
-    for _, outcome in ipairs({ "success", "timeout" }) do
+    for _i, outcome in ipairs({ "success", "timeout" }) do
         local finished, next_poll, result
         local failure = "versions request: context deadline exceeded"
         local polling_app = setmetatable({
@@ -2740,7 +2740,7 @@ do
                     installed_version = finished and outcome == "success" and "4.0.0-alpha16" or "4.0.0" }}
             end,
         }, { __index = App })
-        polling_app.poll_package_action = function(_, op, attempt)
+        polling_app.poll_package_action = function(_j, op, attempt)
             next_poll = function() App.poll_package_action(polling_app, op, attempt) end
         end
         App.poll_package_action(polling_app, {
@@ -2759,7 +2759,7 @@ local zenfm_companion_updates = 0
 table.insert(pluginloader.loaded_plugins, {
     path = "/tmp/zenfm.koplugin",
     daemon = {
-        open_android = function(_, action)
+        open_android = function(_i, action)
             assert(action == "update")
             zenfm_companion_updates = zenfm_companion_updates + 1
             return true
@@ -2866,7 +2866,7 @@ table.insert(pluginloader.loaded_plugins, legacy_zen)
 local deferred_font
 App.run_package_action({
     package_action_failure_stats = function() return {} end,
-    defer_font_uninstall = function(_, pkg) deferred_font = pkg end,
+    defer_font_uninstall = function(_i, pkg) deferred_font = pkg end,
 }, {
     id = "font-example",
     name = "Example Font",
@@ -2890,7 +2890,7 @@ local release_app = {
         release_notes_cache = {},
     },
     client = {
-        get_package_release_notes = function(_, _, prerelease)
+        get_package_release_notes = function(_i, _j, prerelease)
             release_requests = release_requests + 1
             assert(prerelease)
             return true, {
@@ -2929,7 +2929,7 @@ local category_app = {
         filters = { installed = "" },
         installed_packages = {},
     },
-    set_installed_category_filter = function(_, value)
+    set_installed_category_filter = function(_i, value)
         selected_category = value
     end,
 }
@@ -2966,7 +2966,7 @@ local readerbackdrop_app = {
         packages = {},
     },
     client = {
-        load_readerbackdrop = function(_, page, query, tag, sort_by, collection)
+        load_readerbackdrop = function(_i, page, query, tag, sort_by, collection)
             assert(#restart_actions == readerbackdrop_repaints + 1
                 and restart_actions[#restart_actions] == "paint")
             table.insert(readerbackdrop_requests, { page = page, query = query, tag = tag, sort_by = sort_by, collection = collection })
@@ -3024,7 +3024,7 @@ local readerbackdrop_category_app = {
                     { name = "black and white", count = 8 } },
             }
         end,
-        readerbackdrop_collections = function(_, page)
+        readerbackdrop_collections = function(_i, page)
             local items = { { id = "library", name = "Library", imageCount = 30 } }
             if page == 2 then table.insert(items, { id = "art", name = "Art", imageCount = 5 }) end
             return true, { collections = items, total_pages = 2, page = page }
@@ -3032,7 +3032,7 @@ local readerbackdrop_category_app = {
     },
     reset_scroll = function() end,
     readerbackdrop_query = App.readerbackdrop_query,
-    load_readerbackdrop_page = function(_, page, query)
+    load_readerbackdrop_page = function(_i, page, query)
         selected_readerbackdrop = { page = page, query = query }
         return true
     end,
@@ -3158,7 +3158,7 @@ collection_browser.set_loading = function() end
 collection_browser.clear_status = function() end
 collection_browser.refresh = function() end
 collection_browser.load_packages = function() return true, collection_packages end
-collection_browser.client = { load_readerbackdrop = function(_, _, _, tag, _, collection)
+collection_browser.client = { load_readerbackdrop = function(_i, _j, _k, tag, _l, collection)
     if tag == "zen-wallpaper" then
         assert(collection == "")
         return true, { page = 1, total = 1, total_pages = 1, package_ids = { "wallpaper" } }
@@ -3191,7 +3191,7 @@ assert(#collection_browser.state.visible_packages == 1 and collection_browser.st
 assert(not collection_browser:load_more_readerbackdrop())
 do
     local requests = {}
-    collection_browser.client.load_readerbackdrop = function(_, page, query, tag, sort_by, collection)
+    collection_browser.client.load_readerbackdrop = function(_i, page, query, tag, sort_by, collection)
         table.insert(requests, { page = page, query = query, tag = tag, sort_by = sort_by, collection = collection })
         return true, { page = page, total = 3, total_pages = 2,
             package_ids = page == 1 and { "old" } or { "new", "wallpaper" } }
@@ -3223,7 +3223,7 @@ local readerbackdrop_search_app = {
         current_category = { id = "screensavers", label = "Screensavers" },
     },
     reset_scroll = function() end,
-    load_readerbackdrop_page = function(_, page, query)
+    load_readerbackdrop_page = function(_i, page, query)
         searched_page, searched_query = page, query
     end,
     show_category_details = function() end,
@@ -3250,7 +3250,7 @@ do (function()
         open_category = App.open_category,
         prompt_image_source = function() prompted = prompted + 1 end,
         has_image_source = function() return false end,
-        show_category_details = function(_, id) table.insert(opened, id) end,
+        show_category_details = function(_i, id) table.insert(opened, id) end,
     }
     modal_message = nil
     off_app:open_category("wallpapers")
@@ -3282,7 +3282,7 @@ do (function()
                 repo_requests = repo_requests + 1
                 return true, repos
             end,
-            add_repo = function(_, name, url)
+            add_repo = function(_i, name, url)
                 table.insert(added, { name = name, url = url })
                 if added.error then return false, added.error end
                 repos = { { name = "ZenLabs" }, { name = "ReaderBackdrop" } }
@@ -3295,9 +3295,9 @@ do (function()
         open_category = App.open_category,
         prompt_image_source = App.prompt_image_source,
         add_readerbackdrop = App.add_readerbackdrop,
-        prompt_add_source = function(_, on_added) on_custom_added = on_added end,
+        prompt_add_source = function(_i, on_added) on_custom_added = on_added end,
         refresh_repos = function() refreshes = refreshes + 1 end,
-        show_category_details = function(_, id) table.insert(opened, id) end,
+        show_category_details = function(_i, id) table.insert(opened, id) end,
     }
     assert(not image_app:has_readerbackdrop(), "an image left installed must not enable the source")
     assert(repo_requests == 1 and #image_app.state.repos == 1)
@@ -3354,7 +3354,7 @@ do (function()
     -- Removing a source must drop what was cached from it.
     local Modals = require("ui/modals")
     local confirm = Modals.confirm
-    Modals.confirm = function(_, _, callback) callback() end
+    Modals.confirm = function(_i, _j, callback) callback() end
     local shown = 0
     local removal_app = {
         state = {
@@ -3397,7 +3397,7 @@ do
         local package_icon = Images.package_icon
         Images.package_icon = function() return "/custom/fonts.png", true end
         local file, is_icon = App.package_icon_file({
-            image_file_for = function(_, value) return value end,
+            image_file_for = function(_i, value) return value end,
         }, { id = "fonts", category = "fonts" })
         assert(file == "/custom/fonts.png" and is_icon)
         Images.package_icon = package_icon
@@ -3420,7 +3420,7 @@ assert(icon_tab == "iconpacks")
 do
     (function()
         local pack = { id = "solar", category = "iconpacks", assets = { { asset = "colour.zip" } } }
-        for _, advanced in ipairs({ false, true }) do
+        for _i, advanced in ipairs({ false, true }) do
             local queue_opened, refreshed = false, false
             local app = setmetatable({
                 state = { active_tab = "category", advanced = advanced, queue = {} },
@@ -3438,7 +3438,7 @@ do
             app:perform_package_action(pack)
             assert(#app.state.queue == 1, "repeated Get must not duplicate the queued pack")
         end
-        for _, pkg in ipairs({
+        for _i, pkg in ipairs({
             { id = "solar", category = "iconpacks" },
             { id = "solar", category = "iconpacks", assets = {} },
             { id = "solar", category = "iconpacks", assets = icon_pack.assets },
@@ -3449,7 +3449,7 @@ do
             App.perform_package_action({
                 state = { active_tab = "category" },
                 queue_package_action = function() error("this pack must keep the selection screen") end,
-                show_package_details = function(_, _, _, _, tab) selected_tab = tab end,
+                show_package_details = function(_j, _k, _l, _m, tab) selected_tab = tab end,
             }, pkg)
             assert(selected_tab == "iconpacks")
         end
@@ -3465,17 +3465,17 @@ do
         App.run_package_action({
             state = {},
             package_action_failure_stats = function() return 0 end,
-            client = { package_action = function(_, id, action, asset)
+            client = { package_action = function(_i, id, action, asset)
                 assert(id == "solar" and action == "install" and asset == "colour.zip")
                 return true
             end },
-            poll_package_action = function(_, op) assert(op.name == "Solar") end,
+            poll_package_action = function(_i, op) assert(op.name == "Solar") end,
         }, pack, "install", "colour.zip")
         assert(status_message:find("Installing Solar\n", 1, true))
         App.perform_package_action({
             state = {},
             package_icon_file = function() return nil end,
-            queue_package_action = function(_, pkg, action, asset)
+            queue_package_action = function(_i, pkg, action, asset)
                 assert(pkg == pack and asset == "colour.zip")
                 table.insert(actions, action)
             end,
@@ -3584,7 +3584,7 @@ do
         app.package_action_succeeded = function() return true end
         app.package_action_failure_detail = function() return nil end
         app.client = {}
-        for _, action in ipairs({ "install", "update", "reinstall" }) do
+        for _i, action in ipairs({ "install", "update", "reinstall" }) do
             restart_message = nil
             App.poll_package_action(app, {
                 id = "solar", name = "Solar", action = action, asset = "mono.zip",

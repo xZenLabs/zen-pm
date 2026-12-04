@@ -144,7 +144,7 @@ local standalone_ok, standalone_err = Updater:install_kindle_standalone({
 assert(not standalone_ok)
 assert(standalone_err == "Kindle standalone is not supported on this device.")
 
-for _, case in ipairs({
+for _i, case in ipairs({
     { codes = { 401, 200 }, attempts = 2 },
     { codes = { 401, 401 }, attempts = 2, err = "Authenticated GitHub request returned HTTP 401; anonymous retry failed: GitHub returned HTTP 401" },
     { codes = { 401, 403 }, attempts = 2, err = "Authenticated GitHub request returned HTTP 401; anonymous retry failed: GitHub returned HTTP 403" },
@@ -185,7 +185,7 @@ require("zenpm_constants").PLUGIN_DIR = token_home .. "/zenpm.koplugin"
 require("zenpm_util").sh_quote = function(value) return "'" .. tostring(value) .. "'" end
 local execute = os.execute
 os.execute = function() return 0 end
-for _, case in ipairs({
+for _i, case in ipairs({
     { codes = { 200, 504 }, err = "GitHub download returned HTTP 504" },
     { codes = { 200, 302 }, err = "GitHub supplied an invalid download redirect." },
     { codes = { 200, 302 }, location = "https://example.com/ZenPM.zip",

@@ -38,7 +38,7 @@ function Models.filter_packages(packages, query)
         return packages or {}
     end
     local out = {}
-    for _, pkg in ipairs(packages or {}) do
+    for _i, pkg in ipairs(packages or {}) do
         local title = table.concat({
             tostring(pkg.name or ""),
             tostring(I18n.dynamic(pkg.name) or ""),
@@ -54,8 +54,8 @@ function Models.filter_packages_by_tag(packages, wanted)
     wanted = Util.trim(wanted):lower()
     if wanted == "" then return packages or {} end
     local out = {}
-    for _, pkg in ipairs(packages or {}) do
-        for _, tag in ipairs(type(pkg.tags) == "table" and pkg.tags or {}) do
+    for _i, pkg in ipairs(packages or {}) do
+        for _j, tag in ipairs(type(pkg.tags) == "table" and pkg.tags or {}) do
             if Util.trim(tag):lower() == wanted then
                 table.insert(out, pkg)
                 break
@@ -94,7 +94,7 @@ end
 
 function Models.category_for_id(id, show_kindle_scriptlets)
     id = normalize_category(id)
-    for _, category in ipairs(Constants.CATEGORIES) do
+    for _i, category in ipairs(Constants.CATEGORIES) do
         if normalize_category(category.id) == id or normalize_category(category.label) == id then
             return category
         end
@@ -110,7 +110,7 @@ end
 function Models.is_kindle_scriptlet(pkg)
     if not pkg then return false end
     if pkg.repo == Constants.REPO_KINDLEFORGE_NAME then return true end
-    for _, platform in ipairs(type(pkg.platforms) == "table" and pkg.platforms or {}) do
+    for _i, platform in ipairs(type(pkg.platforms) == "table" and pkg.platforms or {}) do
         platform = Util.trim(tostring(platform or "")):lower()
         if platform == "kindle" or platform == "kindleforge" then
             return true
@@ -122,7 +122,7 @@ end
 function Models.filter_kindle_scriptlets(packages, show_kindle_scriptlets)
     if show_kindle_scriptlets then return packages or {} end
     local out = {}
-    for _, pkg in ipairs(packages or {}) do
+    for _i, pkg in ipairs(packages or {}) do
         if not Models.is_kindle_scriptlet(pkg) then
             table.insert(out, pkg)
         end
@@ -149,7 +149,7 @@ function Models.package_in_category(pkg, category)
         return true
     end
     if type(pkg.tags) == "table" then
-        for _, tag in ipairs(pkg.tags) do
+        for _i, tag in ipairs(pkg.tags) do
             if normalize_category(tag) == wanted then
                 return true
             end
@@ -160,7 +160,7 @@ end
 
 function Models.packages_in_category(packages, category)
     local out = {}
-    for _, pkg in ipairs(packages or {}) do
+    for _i, pkg in ipairs(packages or {}) do
         if Models.package_in_category(pkg, category) then
             table.insert(out, pkg)
         end
@@ -182,15 +182,15 @@ end
 function Models.category_cards(packages, show_kindle_scriptlets)
     local cards = {}
     local categories = {}
-    for _, category in ipairs(Constants.CATEGORIES) do
+    for _i, category in ipairs(Constants.CATEGORIES) do
         table.insert(categories, category)
     end
     if show_kindle_scriptlets then
         table.insert(categories, Constants.KINDLE_SCRIPTLETS_CATEGORY)
     end
-    for _, category in ipairs(categories) do
+    for _i, category in ipairs(categories) do
         local count = 0
-        for _, pkg in ipairs(packages or {}) do
+        for _j, pkg in ipairs(packages or {}) do
             if Models.package_in_category(pkg, category) then
                 count = count + 1
             end
@@ -211,7 +211,7 @@ function Models.filter_categories(categories, query)
         return categories or {}
     end
     local out = {}
-    for _, category in ipairs(categories or {}) do
+    for _i, category in ipairs(categories or {}) do
         local hay = table.concat({
             tostring(category.id or ""),
             tostring(category.label or ""),
@@ -249,7 +249,7 @@ local function package_published_at(pkg)
 end
 
 local function normalized_published_at(pkg)
-    local timestamp, _, month, day = package_published_at(pkg):match(
+    local timestamp, _i, month, day = package_published_at(pkg):match(
         "^((%d%d%d%d)%-(%d%d)%-(%d%d)T%d%d:%d%d:%d%d)"
     )
     month, day = tonumber(month), tonumber(day)
@@ -281,7 +281,7 @@ function Models.sort_packages(packages, sort_key, kind, now)
         cutoff = os.date("!%Y-%m-%dT%H:%M:%S", now - 7 * 24 * 60 * 60)
         current = os.date("!%Y-%m-%dT%H:%M:%S", now)
     end
-    for _, pkg in ipairs(packages or {}) do
+    for _i, pkg in ipairs(packages or {}) do
         table.insert(out, pkg)
         if kind == "installed" then
             priority[pkg] = pkg.update_available == true and not pkg.update_ignored
@@ -384,7 +384,7 @@ end
 
 function Models.sort_repos(repos, sort_key)
     local out = {}
-    for _, repo in ipairs(repos or {}) do
+    for _i, repo in ipairs(repos or {}) do
         table.insert(out, repo)
     end
     table.sort(out, function(a, b)
@@ -439,9 +439,9 @@ end
 
 function Models.installed_packages(packages)
     local out = {}
-    for _, pkg in ipairs(packages or {}) do
+    for _j, pkg in ipairs(packages or {}) do
         if Models.is_patch_package(pkg) then
-            for _, asset in ipairs(pkg.installed_assets or {}) do
+            for _i, asset in ipairs(pkg.installed_assets or {}) do
                 if type(asset) == "string" and asset ~= "" then
                     table.insert(out, Models.installed_patch_item(pkg, asset))
                 end
@@ -463,7 +463,7 @@ function Models.visible_installed_packages(installed, category_id, folder_id, sh
     local visible = Models.filter_packages_by_category(installed, folder_id or category_id, show_kindle_scriptlets)
     if folder_id or (category_id and category_id ~= "") then return visible end
     local out = {}
-    for _, pkg in ipairs(visible) do
+    for _i, pkg in ipairs(visible) do
         if not Models.is_image_asset_package(pkg) then table.insert(out, pkg) end
     end
     return out
@@ -491,7 +491,7 @@ function Models.select_featured(packages)
         featured[index] = item.pkg
     end
     if #featured < 4 then
-        for _, id in ipairs(Constants.FEATURED_IDS) do
+        for _i, id in ipairs(Constants.FEATURED_IDS) do
             local pkg = Models.find_package(packages, id)
             if pkg then
                 table.insert(featured, pkg)
@@ -609,7 +609,7 @@ function Models.installed_asset_set(pkg)
     local set = {}
     local list = pkg and pkg.installed_assets
     if type(list) == "table" then
-        for _, name in ipairs(list) do
+        for _i, name in ipairs(list) do
             if type(name) == "string" and name ~= "" then
                 set[name] = true
             end
@@ -631,7 +631,7 @@ function Models.package_assets(pkg)
         return {}
     end
     local out = {}
-    for _, asset in ipairs(assets) do
+    for _i, asset in ipairs(assets) do
         if type(asset) == "table" and asset.asset and asset.asset ~= "" then
             table.insert(out, asset)
         end

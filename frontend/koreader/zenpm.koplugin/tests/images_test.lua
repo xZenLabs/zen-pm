@@ -93,7 +93,7 @@ assert(downloads == 1)
 local preview_path = "/packages/readerbackdrop-test/preview"
 local requested_preview
 local preview_file = assert(Images.file_for({
-    download = function(_, value)
+    download = function(_i, value)
         requested_preview = value
         return true, "preview image", 200, {
             ["content-type"] = "image/png",

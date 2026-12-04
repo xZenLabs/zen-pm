@@ -262,7 +262,7 @@ local function find_asset(release, daemon)
         log_warn("cannot determine release asset", "tag=", release.tag_name, "platform=", daemon:detect_platform())
         return nil
     end
-    for _, asset in ipairs(release.assets or {}) do
+    for _i, asset in ipairs(release.assets or {}) do
         if asset.name == asset_name
             and valid_download_url(asset.browser_download_url)
             and valid_digest(asset.digest) then
@@ -282,7 +282,7 @@ local function find_standalone_asset(release)
     local version = tostring(release.tag_name or ""):gsub("^v", "")
     if version == "" then return nil end
     local asset_name = "ZenPM-kindle-standalone-" .. version .. ".zip"
-    for _, asset in ipairs(release.assets or {}) do
+    for _i, asset in ipairs(release.assets or {}) do
         if asset.name == asset_name
             and valid_download_url(asset.browser_download_url)
             and valid_digest(asset.digest) then
@@ -311,7 +311,7 @@ local function select_release(releases, daemon, allow_prerelease)
         return left.index < right.index
     end)
     if not allow_prerelease then
-        for _, entry in ipairs(entries) do
+        for _i, entry in ipairs(entries) do
             if not entry.prerelease then return entry end
         end
         return nil, release_asset_name(daemon, tostring(releases[1] and releases[1].tag_name or ""):gsub("^v", ""))
@@ -319,7 +319,7 @@ local function select_release(releases, daemon, allow_prerelease)
 
     local selected_by_base = {}
     local selected = {}
-    for _, entry in ipairs(entries) do
+    for _i, entry in ipairs(entries) do
         local base = semver_base(entry.tag)
         local index = selected_by_base[base]
         if not index then
@@ -345,7 +345,7 @@ local function select_standalone_release(releases, allow_prerelease)
         if left.published_at ~= right.published_at then return left.published_at > right.published_at end
         return left.index < right.index
     end)
-    for _, entry in ipairs(entries) do
+    for _i, entry in ipairs(entries) do
         if allow_prerelease or not entry.prerelease then return entry end
     end
     return nil
@@ -620,7 +620,7 @@ function Updater:reinstall(daemon, tag, allow_prerelease, force_refresh)
     local releases, err = fetch_releases(daemon, force_refresh)
     if not releases then return false, err end
     local wanted = tostring(tag or "")
-    for _, release in ipairs(releases) do
+    for _i, release in ipairs(releases) do
         local entry = find_asset(release, daemon)
         if entry and entry.tag == wanted and (allow_prerelease or not entry.prerelease) then
             return install_release(daemon, entry)

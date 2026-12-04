@@ -250,7 +250,10 @@ func reconcileDefaultRepos(s *State) error {
 		}
 		if IsReaderBackdropRepo(repos[i].Name, repos[i].URL) && repos[i].Default {
 			// ReaderBackdrop used to be an automatic default. Drop that legacy
-			// entry: it is opt-in now. A source the user added stays.
+			// entry: it is opt-in now. A source added since has no Default and
+			// stays. The versions with the automatic default set Default on
+			// every ReaderBackdrop entry at each start, so one added back then
+			// is stored exactly like the automatic one and goes with it.
 			removedReaderBackdrop = true
 			continue
 		}
