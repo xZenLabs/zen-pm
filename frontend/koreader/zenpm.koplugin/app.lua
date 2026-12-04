@@ -488,21 +488,39 @@ local function koreader_plugin_instance(pkg)
     return nil
 end
 
-function App:open_external_link(url)
-    local rows = {}
+-- Returns the QRMessage widget and screen, or nil on KOReader builds
+-- without QR support.
+local function qr_support()
     local ok_device, Device = pcall(require, "device")
     local ok_qr, QRMessage = pcall(require, "ui/widget/qrmessage")
     if ok_device and Device.screen and ok_qr and QRMessage then
+        return QRMessage, Device.screen
+    end
+end
+
+function App.can_show_qr_code()
+    return qr_support() ~= nil
+end
+
+function App.show_qr_code(_self, url)
+    local QRMessage, screen = qr_support()
+    if not QRMessage or type(url) ~= "string" or url == "" then return false end
+    UIManager:show(QRMessage:new{
+        text = url,
+        width = screen:getWidth(),
+        height = screen:getHeight(),
+    })
+    return true
+end
+
+function App:open_external_link(url)
+    local rows = {}
+    local ok_device, Device = pcall(require, "device")
+    if App.can_show_qr_code() then
         table.insert(rows, {
             icon = "qrcode",
             text = _("Show QR code"),
-            callback = function()
-                UIManager:show(QRMessage:new{
-                    text = url,
-                    width = Device.screen:getWidth(),
-                    height = Device.screen:getHeight(),
-                })
-            end,
+            callback = function() App.show_qr_code(self, url) end,
         })
     end
     local wallabag = koreader_plugin_instance({ plugin_module = "wallabag" })
@@ -1972,15 +1990,23 @@ function App:close_book_before_update()
     App.restore_koreader_exit(self)
     if self.view then UIManager:close(self.view) end
     local file = reader.document.file
-    reader:onClose()
-    reader:showFileManager(file)
+    -- ReaderUI's ZenPM instance quits the app when it closes. This app moves
+    -- to the file manager instead, so tell the launcher to keep it.
+    self.moving_to_file_manager = true
+    local moved, move_err = pcall(function()
+        reader:onClose()
+        reader:showFileManager(file)
+    end)
+    self.moving_to_file_manager = nil
+    if not moved then error(move_err, 0) end
     self.plugin = require("apps/filemanager/filemanager").instance.zenpm
     if self.view then
         UIManager:show(self.view)
         App.intercept_koreader_exit(self)
     end
 
-    -- Closing ReaderUI also closes its ZenPM instance and stops the backend.
+    -- Closing ReaderUI also closes its ZenPM instance. The backend keeps
+    -- running, so this is normally just a health check.
     local ready, err = self.daemon:ensure(self.client)
     self.backend_ready = ready
     return ready, err
@@ -2618,6 +2644,11 @@ function App:has_image_source(category_id)
 end
 
 function App:open_category(category_id)
+    if Models.image_category_unavailable(category_id) then
+        Modals.info(category_id == "wallpapers" and _("Wallpapers are temporarily unavailable.")
+            or _("Screensavers are temporarily unavailable."))
+        return
+    end
     if (category_id == "screensavers" or category_id == "wallpapers")
             and not self:has_image_source(category_id) then
         self:prompt_image_source(category_id)

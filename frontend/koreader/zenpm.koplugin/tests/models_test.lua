@@ -235,4 +235,15 @@ assert(Models.package_display_name(Models.installed_icon_pack_item({ id = "solar
 table.insert(require("zenpm_constants").CATEGORIES, { id = "iconpacks", label = "Icon Packs" })
 assert(Models.category_cards({ icon_pack }, false)[4].count == 1)
 
+assert(Models.package_source_url({ source = " https://github.com/owner/plugin.koplugin/ " })
+    == "https://github.com/owner/plugin.koplugin")
+assert(Models.package_source_url({ source = "https://github.com/owner/plugin.git" }) == "https://github.com/owner/plugin")
+assert(Models.package_source_url({ source = "https://codeberg.org/owner/plugin" }) == "https://codeberg.org/owner/plugin")
+assert(Models.package_source_url({ source = "http://example.com" }) == "http://example.com")
+assert(Models.package_source_url({ source = "" }) == nil)
+assert(Models.package_source_url({ source = "owner/plugin" }) == nil)
+assert(Models.package_source_url({ source = "file:///tmp/plugin" }) == nil)
+assert(Models.package_source_url({}) == nil)
+assert(Models.package_source_url(nil) == nil)
+
 print("models tests passed")

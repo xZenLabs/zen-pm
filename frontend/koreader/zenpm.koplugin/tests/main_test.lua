@@ -29,7 +29,10 @@ package.preload["dispatcher"] = function()
     }
 end
 package.preload["ui/uimanager"] = function()
-    return { nextTick = function(_, callback) scheduled = callback end }
+    return {
+        nextTick = function(_, callback) scheduled = callback end,
+        quit = function(_, exit_code) return exit_code or 0 end,
+    }
 end
 package.preload["ui/network/manager"] = function()
     return {
@@ -111,11 +114,21 @@ assert(actions.zenpm_update_all.title == "ZenPM: Update All")
 assert(scheduled)
 scheduled()
 assert(reopened == ZenPM)
+-- KOReader sends CloseWidget on every book open, so it must not stop the
+-- backend; only a real KOReader exit does.
 ZenPM:onCloseWidget()
-
-assert(stopped == 1)
+assert(stopped == 0)
 assert(uninstalled == 0)
 assert(quit == 1)
+
+local UIManager = require("ui/uimanager")
+ZenPM:init() -- A second plugin instance must not hook quit twice.
+UIManager:quit(false)
+assert(stopped == 0)
+assert(UIManager:quit(86) == 86)
+assert(stopped == 1)
+assert(UIManager:quit() == 0)
+assert(stopped == 1)
 
 network_connected = false
 assert(ZenPM:onUpdateAllZenPMPlugins())

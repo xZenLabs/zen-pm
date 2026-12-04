@@ -544,6 +544,11 @@ function Models.is_font_package(pkg)
     return pkg and normalize_category(pkg.category) == "fonts" or false
 end
 
+function Models.image_category_unavailable(category_id)
+    return Constants.IMAGE_CATEGORIES_UNAVAILABLE == true
+        and (category_id == "wallpapers" or category_id == "screensavers")
+end
+
 function Models.is_image_asset_package(pkg)
     if not pkg then return false end
     local category = normalize_category(pkg.category)
@@ -569,6 +574,18 @@ local function github_repo_name(source)
         return repo:gsub("%.git$", "")
     end
     return nil
+end
+
+-- The package's upstream page (usually its GitHub repository) for reading
+-- its docs on another device. Only http(s) URLs qualify.
+function Models.package_source_url(pkg)
+    if type(pkg) ~= "table" or type(pkg.source) ~= "string" then return nil end
+    local url = Util.trim(pkg.source):gsub("/+$", "")
+    if not url:lower():match("^https?://[^/%s]+") then return nil end
+    if url:lower():match("^https?://github%.com/[^/]+/[^/]+%.git$") then
+        url = url:sub(1, -5)
+    end
+    return url
 end
 
 function Models.package_display_name(pkg, fallback)

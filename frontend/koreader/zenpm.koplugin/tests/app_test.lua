@@ -173,6 +173,7 @@ package.preload["models"] = function()
         is_unmanaged_patch = function() return false end,
         is_font_package = function(pkg) return pkg and pkg.category == "fonts" end,
         is_image_asset_package = models.is_image_asset_package,
+        image_category_unavailable = models.image_category_unavailable,
         is_direct_asset_package = models.is_direct_asset_package,
         has_version_history = function(pkg) return pkg and pkg.versions_url ~= nil end,
         find_package = function(packages, id)
@@ -442,6 +443,7 @@ do
             document = { file = "/books/test.epub" },
             onClose = function()
                 assert(reader_menu.exitOrRestart == original_exit)
+                assert(app.moving_to_file_manager)
                 table.insert(events, "save and close")
                 ReaderUI.instance = nil
             end,
@@ -458,6 +460,7 @@ do
     app:run_package_action(pkg, "update", nil, nil, opts)
     assert(table.concat(events, ",") == "hide,save and close,show,reconnect,install")
     assert(app.backend_ready and app.exit_menu == browser_plugin.ui.menu)
+    assert(not app.moving_to_file_manager)
     app:run_package_action(pkg, "update", nil, nil, opts)
     assert(events[6] == "install" and #events == 6) -- Already closed for the queue.
 
@@ -481,7 +484,7 @@ do
     open_book()
     ReaderUI.instance.onClose = function() error("book save failed") end
     assert(not pcall(app.run_package_action, app, pkg, "update", nil, nil, opts))
-    assert(table.concat(events, ",") == "hide")
+    assert(table.concat(events, ",") == "hide" and not app.moving_to_file_manager)
     app:restore_koreader_exit()
     ReaderUI.instance, FileManager.instance = nil, nil
     UIManager.show, UIManager.close = old_show, old_close
@@ -516,6 +519,31 @@ assert(#modal_rows == 2)
 for _, row in ipairs(modal_rows) do
     assert(row.text ~= "Add to Wallabag")
 end
+
+do (function()
+    local UIManager = require("ui/uimanager")
+    local old_show = UIManager.show
+    local shown
+    UIManager.show = function(_, widget) shown = widget end
+    assert(App.can_show_qr_code() == true)
+    assert(App.show_qr_code({}, "https://github.com/o/home") == true)
+    assert(shown.text == "https://github.com/o/home" and shown.width == 600 and shown.height == 800)
+    shown = nil
+    assert(App.show_qr_code({}, "") == false and shown == nil)
+    assert(App.show_qr_code({}, nil) == false and shown == nil)
+    modal_rows[1].callback()
+    assert(shown.text == "https://example.com/no-wallabag", "external links reuse the shared QR helper")
+
+    local saved = package.loaded["ui/widget/qrmessage"]
+    local saved_preload = package.preload["ui/widget/qrmessage"]
+    package.loaded["ui/widget/qrmessage"] = nil
+    package.preload["ui/widget/qrmessage"] = function() error("no qr support") end
+    assert(App.can_show_qr_code() == false)
+    assert(App.show_qr_code({}, "https://github.com/o/home") == false)
+    package.loaded["ui/widget/qrmessage"] = saved
+    package.preload["ui/widget/qrmessage"] = saved_preload
+    UIManager.show = old_show
+end)() end
 
 local app = {
     state = { beta_updates = false },
@@ -3153,6 +3181,28 @@ local detection_app = {
 assert(App.detect_repo_name(detection_app, "https://www.readerbackdrop.com/") == "ReaderBackdrop")
 assert(App.detect_repo_name(detection_app, "https://readerbackdrop.com") == "ReaderBackdrop")
 assert(detection_requests == 0)
+
+do (function()
+    -- While image categories are switched off, tapping one explains and opens nothing.
+    local Constants = require("zenpm_constants")
+    Constants.IMAGE_CATEGORIES_UNAVAILABLE = true
+    local opened, prompted = {}, 0
+    local off_app = {
+        open_category = App.open_category,
+        prompt_image_source = function() prompted = prompted + 1 end,
+        has_image_source = function() return false end,
+        show_category_details = function(_, id) table.insert(opened, id) end,
+    }
+    modal_message = nil
+    off_app:open_category("wallpapers")
+    assert(modal_message == "Wallpapers are temporarily unavailable.")
+    off_app:open_category("screensavers")
+    assert(modal_message == "Screensavers are temporarily unavailable.")
+    assert(#opened == 0 and prompted == 0)
+    off_app:open_category("utility")
+    assert(opened[1] == "utility")
+    Constants.IMAGE_CATEGORIES_UNAVAILABLE = nil
+end)() end
 
 do (function()
     -- ReaderBackdrop is opt-in: an image category without a source offers to add one.

@@ -17,6 +17,8 @@ return {
     REPO_KINDLEFORGE_URL = "https://kf.penguins184.xyz",
     REPO_READERBACKDROP_NAME = "ReaderBackdrop",
     REPO_READERBACKDROP_URL = "https://www.readerbackdrop.com",
+    -- Wallpapers and Screensavers are grayed out on Categories while this is set.
+    IMAGE_CATEGORIES_UNAVAILABLE = true,
 
     FEATURED_IDS = { "zen-reader", "kindle-browser", "zen-mtp" },
     PACKAGE_NOTICE_SECONDS = 3,

@@ -198,10 +198,12 @@ compatible Kindle, **Show Kindle Scriptlets** adds KindleForge as an opt-in
 source. User-added repositories are refreshed from their URL and assigned
 trust automatically.
 
-ReaderBackdrop is an opt-in source. In the KOReader plugin, opening **Wallpapers**
-or **Screensavers** without an image source offers to add ReaderBackdrop or a
-custom repository; ReaderBackdrop can be removed again from **Sources**. 
-Scroll past the bottom to load another page; searching within Wallpapers or
+ReaderBackdrop is an opt-in source: it is not added on new installs, and updates
+remove the copy that older versions added automatically. **Wallpapers** and
+**Screensavers** are temporarily unavailable in the KOReader plugin; their
+Categories entries are grayed out. When they return, opening either without an
+image source offers to add ReaderBackdrop or a custom repository, and
+ReaderBackdrop can be removed again from **Sources**. Scroll past the bottom to load another page; searching within Wallpapers or
 Screensavers also searches ReaderBackdrop. Wallpapers use its `zen-wallpaper`
 tag, and **Categories** filters Screensavers by ReaderBackdrop's popular tags.
 
@@ -264,9 +266,9 @@ unsigned or plain-HTTP repositories accordingly. See the
 
 ## Build and develop
 
-Building requires Go 1.26.10+ and FontTools (pyftsubset). The 32-bit ARM
-e-reader binaries use a separately bootstrapped, patched Go 1.26.10 toolchain
-for old-kernel compatibility. Builds use the SemVer version already in
+Building requires Go 1.26.10+. The 32-bit ARM e-reader binaries use a
+separately bootstrapped, patched Go 1.26.10 toolchain for old-kernel
+compatibility. Builds use the SemVer version already in
 `VERSION` and overwrite the prior `dist/` artifacts. Update `VERSION` and
 `frontend/koreader/zenpm.koplugin/_meta.lua` together only when preparing a new
 release, then run:

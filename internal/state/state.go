@@ -234,7 +234,7 @@ func reconcileDefaultRepos(s *State) error {
 	}
 	changed := false
 	hasZenLabs := false
-	demotedReaderBackdrop := false
+	removedReaderBackdrop := false
 
 	filtered := repos[:0]
 	for i := range repos {
@@ -249,10 +249,10 @@ func reconcileDefaultRepos(s *State) error {
 			}
 		}
 		if IsReaderBackdropRepo(repos[i].Name, repos[i].URL) && repos[i].Default {
-			// ReaderBackdrop used to be an automatic default. Installs that have
-			// it keep it, as an ordinary source the user can now remove.
-			repos[i].Default = false
-			demotedReaderBackdrop = true
+			// ReaderBackdrop used to be an automatic default. Drop that legacy
+			// entry: it is opt-in now. A source the user added stays.
+			removedReaderBackdrop = true
+			continue
 		}
 		if IsKindleForgeRepo(repos[i].Name, repos[i].URL) {
 			// KindleForge used to be an automatic default. Remove that legacy
@@ -270,15 +270,16 @@ func reconcileDefaultRepos(s *State) error {
 		repos = append([]RepoEntry{{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true}}, repos...)
 		changed = true
 	}
-	if !changed && !demotedReaderBackdrop {
+	if !changed && !removedReaderBackdrop {
 		return nil
 	}
 	if err := s.WriteRepos(repos); err != nil {
 		return err
 	}
 	if !changed {
-		// Only the flag moved: every catalog entry is still valid.
-		return nil
+		// Only ReaderBackdrop went: keep the rest of the catalog and the
+		// entries of images still installed, which uninstalling needs.
+		return s.PruneReaderBackdropCatalog()
 	}
 	_ = s.WriteCatalog(nil)
 	s.SeededRepoURL = DefaultZenLabsRepoURL

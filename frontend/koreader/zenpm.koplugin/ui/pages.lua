@@ -4,7 +4,6 @@
 
 local Cards = require("ui/cards")
 local Constants = require("zenpm_constants")
-local Font = require("ui/font")
 local I18n = dofile(Constants.PLUGIN_DIR .. "/i18n.lua")
 local Images = require("ui/images")
 local InlineIcons = require("ui/inline_icon_map")
@@ -613,9 +612,7 @@ function Pages.settings(view, bb, x, y, w, h, scroll)
     local settings_icon_w = Theme.scale(62)
     local settings_icon_gap = Theme.scale(5)
     local text_inset = settings_left + settings_icon_w + settings_icon_gap
-    local settings_face = Theme.face("small")
-    local settings_icon_face = Font:getFace(settings_face.orig_font or "smallinfofont",
-        math.floor(settings_face.orig_size * 1.25 + 0.5)) or settings_face
+    local settings_icon_size = Theme.font_scale(28)
     return Scroll.scrolled_list(view, bb, rows, x, list_y, w, list_h, scroll, row_h, gap, function(row, row_y, scrollable, index, count)
         local gutter = scrollable and Theme.scale(14) or 0
         local row_x = x
@@ -624,7 +621,7 @@ function Pages.settings(view, bb, x, y, w, h, scroll)
         P.rect(bb, row_x, row_y + row_h - divider_h, row_w, divider_h, Theme.soft)
         if row.icon then
             InlineIcons.paint(bb, row.icon, row_x + settings_left, row_y,
-                settings_icon_w, row_h, "small", { face = settings_icon_face })
+                settings_icon_w, row_h, { size = settings_icon_size })
         end
         local value = row.value and row.value() or nil
         local checkbox = row.toggle

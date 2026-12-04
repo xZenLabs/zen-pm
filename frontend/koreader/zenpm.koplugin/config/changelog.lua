@@ -106,6 +106,8 @@ return {
     },
     ["1.7.4"] = {
         "Fix blank update count badge for 10+ updates on high-res screens",
-        "ReaderBackdrop is opt-in on new installs (tap Wallpapers or Screensavers to add it or a custom repository) and can be removed from Sources",
+        "ReaderBackdrop is no longer added by default, and is removed from existing installs that got it automatically",
+        "Wallpapers and Screensavers are temporarily unavailable",
+        "Replace Nerd Font glyphs with Material Design icons that ZenOS icon packs can theme",
     },
 }

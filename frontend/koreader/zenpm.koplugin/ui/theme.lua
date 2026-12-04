@@ -47,12 +47,6 @@ function Theme.scale(value)
     return Screen:scaleBySize(value)
 end
 
--- Font:getFace applies Screen:scaleBySize itself: never hand it device pixels.
---- getFace size rendering at `px` device pixels; floored so getFace's ceil lands on px.
-function Theme.font_from_px(px)
-    return math.floor(px / (Theme.scale(1000) / 1000) * 100) / 100
-end
-
 --- Device pixels that follow the base font size (icons, gaps): not a getFace size.
 function Theme.font_scale(value)
     local font_ratio = base_font_size / default_base_font_size

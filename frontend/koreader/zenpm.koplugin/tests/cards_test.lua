@@ -9,6 +9,7 @@ local painted_text_opts = {}
 local painted_images = {}
 local painted_boxes = {}
 local painted_rects = {}
+local painted_dims = {}
 local hit_callbacks = {}
 local hit_boxes = {}
 local hit_order = {}
@@ -38,6 +39,7 @@ package.preload["models"] = function()
         is_image_asset_package = function(pkg)
             return pkg.category == "wallpapers" or pkg.category == "screensavers"
         end,
+        image_category_unavailable = date_models.image_category_unavailable,
         category_for_id = function(id)
             return { id = id, label = id == "wallpapers" and "Wallpapers" or "Screensavers",
                 icon = id == "wallpapers" and "wallpaper.svg" or "screensaver.svg" }
@@ -51,6 +53,7 @@ package.preload["models"] = function()
             return out
         end,
         repo_display_name = function(value) return value end,
+        package_source_url = date_models.package_source_url,
     }
 end
 package.preload["ui/images"] = function()
@@ -91,7 +94,7 @@ package.preload["ui/primitives"] = function()
         end,
         image_zoomed_masked = function() return true end,
         center_text_box = function() end,
-        dim = function() end,
+        dim = function(_, x, y, w, h) table.insert(painted_dims, { x = x, y = y, w = w, h = h }) end,
         hit = function(_, x, y, w, h, callback, id, _allow_flash, radius)
             hit_callbacks[id] = callback
             hit_boxes[id] = { x = x, y = y, w = w, h = h, radius = radius }
@@ -103,6 +106,9 @@ package.preload["ui/primitives"] = function()
         focus_target = function() return false end,
         focus_outline = function() end,
     }
+end
+package.preload["ui/scale"] = function()
+    return { font_from_px = function(px) return "px:" .. px end }
 end
 package.preload["ui/theme"] = function()
     return {
@@ -118,7 +124,6 @@ package.preload["ui/theme"] = function()
         end,
         scale = function(value) return value end,
         font_scale = function(value) return value end,
-        font_from_px = function(px) return "px:" .. px end,
     }
 end
 package.preload["zenpm_util"] = function()
@@ -299,6 +304,31 @@ Cards.category({
 assert(painted_text[1] == "Wallpapers" and painted_text[2] == "")
 assert(hit_callbacks["category:wallpapers"])
 
+do (function()
+    -- While image categories are switched off, their cards are grayed out and say why.
+    local Constants = require("zenpm_constants")
+    local Theme = require("ui/theme")
+    Constants.IMAGE_CATEGORIES_UNAVAILABLE = true
+    local opened = {}
+    local view = { app = { open_category = function(_, id) table.insert(opened, id) end } }
+    painted_text, painted_dims = {}, {}
+    Cards.category(view, {}, {
+        id = "screensavers", label = "Screensavers", icon = "screensaver.svg", count = 2085,
+    }, 0, 0, 300, { height = 60 })
+    assert(painted_text[1] == "Screensavers" and painted_text[2] == "Temporarily unavailable")
+    assert(painted_text_opts.Screensavers.color == Theme.muted
+        and painted_text_opts["Temporarily unavailable"].color == Theme.muted)
+    assert(#painted_dims == 1, "the icon must be dimmed")
+    hit_callbacks["category:screensavers"]()
+    assert(opened[1] == "screensavers", "tapping still reaches the app, which explains")
+
+    painted_text, painted_dims = {}, {}
+    Cards.category(view, {}, { id = "utility", label = "Utility", count = 3 }, 0, 0, 300, { height = 60 })
+    assert(painted_text[2] == "3 packages" and painted_text_opts.Utility.color == nil and #painted_dims == 0,
+        "other categories are unaffected")
+    Constants.IMAGE_CATEGORIES_UNAVAILABLE = nil
+end)() end
+
 painted_text = {}
 local opened_update_details
 Cards.package({
@@ -425,12 +455,9 @@ assert(not painted_images["unverified.svg"] and not painted_images["verified.svg
 
 package.preload["ui/font"] = function() return {} end
 package.preload["ui/inline_icon_map"] = function()
-    return {
-        icon = function() return "" end,
-        paint = function(bb, _name, x, y, w, h, role, opts)
-            require("ui/primitives").center_text_box(bb, "", x, y, w, h, role, opts)
-        end,
-    }
+    local icons = { painted = {} }
+    function icons.paint(_bb, name, _x, _y, _w, _h, opts) icons.painted[name] = opts or {} end
+    return icons
 end
 package.preload["ui/markdown"] = function()
     return {
@@ -709,6 +736,49 @@ assert(type(hit_callbacks.back) == "function")
 hit_callbacks.back()
 assert(queue_closed)
 
+do
+    require("ui/font").getFace = function(_self, _name, size) return size end
+    local qr_url
+    local function details_view(state, can_qr)
+        state.page = state.page or "package_details"
+        return { app = {
+            state = state,
+            can_show_qr_code = function() return can_qr end,
+            show_qr_code = function(_, url) qr_url = url end,
+            go_back_from_details = function() end,
+            show_actions = function() end,
+        } }
+    end
+    hit_callbacks, hit_boxes, focus_boxes = {}, {}, {}
+    local view = details_view({ current_package = { name = "Home", source = "https://github.com/o/home.git" } }, true)
+    Header.draw(view, {}, 10, 20, 300)
+    local qr, actions, back = assert(hit_boxes["package-qr"]), assert(hit_boxes.actions), assert(hit_boxes.back)
+    assert(qr.y == actions.y and qr.w == actions.w and qr.h == actions.h)
+    assert(qr.x + qr.w < actions.x, "QR button sits left of the actions menu")
+    assert(back.x + back.w <= qr.x - 8, "the title/back hitbox must stop before the QR button")
+    assert(view.koreader_menu_tap_guard.x < qr.x, "the KOReader menu tap guard must cover the QR button")
+    hit_callbacks["package-qr"]()
+    assert(qr_url == "https://github.com/o/home")
+    qr_url = nil
+    focus_boxes["package-qr"].callback()
+    assert(qr_url == "https://github.com/o/home")
+
+    for _, case in ipairs({
+        { state = { current_package = { name = "Home" } }, can_qr = true },
+        { state = { current_package = { name = "Home", source = "owner/home" } }, can_qr = true },
+        { state = { current_package = { name = "Home", source = "https://github.com/o/home" } }, can_qr = false },
+        { state = { page = "queue", current_package = { source = "https://github.com/o/home" } }, can_qr = true },
+    }) do
+        hit_callbacks, hit_boxes, focus_boxes = {}, {}, {}
+        local hidden_view = details_view(case.state, case.can_qr)
+        hidden_view.app.queue_count = function() return 0 end
+        hidden_view.app.close_queue = function() end
+        Header.draw(hidden_view, {}, 10, 20, 300)
+        assert(not hit_boxes["package-qr"] and not focus_boxes["package-qr"])
+        assert(hit_boxes.actions)
+    end
+end
+
 local folder_closed = 0
 local folder_sort
 local folder_view = { app = {
@@ -887,7 +957,9 @@ do
             assert(hit_boxes[id].radius == 21 and focus_boxes[id].radius == 21,
                 "toolbar feedback must match the pill for touch and D-pad presses")
         end
-        assert(labels[""].color == foreground)
+        local icons = require("ui/inline_icon_map").painted
+        assert(icons.sort.invert and icons.search.invert and icons.filter.invert,
+            "toolbar icons must contrast with the accent pill")
 
         painted_boxes = {}
         Pages.package_details(icon_view, {}, 0, 0, 300, 600, 0)

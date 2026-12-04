@@ -149,7 +149,7 @@ jobs:
 
       - name: Install release build tools
         if: steps.version_check.outputs.skip == 'false'
-        run: brew install upx fonttools
+        run: brew install upx
 
       - name: Build release assets
         if: steps.version_check.outputs.skip == 'false'

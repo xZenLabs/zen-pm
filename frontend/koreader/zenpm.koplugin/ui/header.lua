@@ -118,6 +118,25 @@ function Header.draw_actions(view, bb, x, y)
     return s
 end
 
+-- URL for the package-details QR button, or nil when it should be hidden.
+function Header.package_qr_url(view)
+    local state = view.app.state
+    if state.page ~= "package_details" then return nil end
+    local url = Models.package_source_url(state.current_package)
+    return url and view.app.can_show_qr_code() and url or nil
+end
+
+function Header.draw_qr_button(view, bb, x, y, url)
+    local s = Theme.scale(42)
+    P.box(bb, x, y, s, s, { border = false })
+    local inset = Theme.scale(8)
+    InlineIcons.paint(bb, "qrcode", x + inset, y + inset, s - 2 * inset, s - 2 * inset)
+    local callback = function() view.app:show_qr_code(url) end
+    P.hit(view, x, y, s, s, callback, "package-qr")
+    focus_control(view, bb, "package-qr", x, y, s, s, callback)
+    return s
+end
+
 local function icon_button_width(label, icon)
     local label_size = P.text_size(label, Theme.scale(128), "small", { bold = true })
     return Theme.scale(10) + icon + Theme.scale(6) + label_size.w + Theme.scale(14), label_size
@@ -129,7 +148,7 @@ function Header.draw_sort_button(view, bb, x, y, kind)
     local label = _("Sort")
     local w, label_size = icon_button_width(label, icon)
     P.box(bb, x, y, w, s, { border = false, background = Theme.button_bg, radius = math.floor(s / 2) })
-    InlineIcons.paint(bb, "sort", x + Theme.scale(10), y, icon, s, "small", { bold = true, color = Theme.button_text, invert = true })
+    InlineIcons.paint(bb, "sort", x + Theme.scale(10), y, icon, s, { invert = true })
     P.vcenter_text(bb, label, x + Theme.scale(10) + icon + Theme.scale(6), y, label_size.w, s, "small", { bold = true, color = Theme.button_text })
     local callback = function() view.app:prompt_sort(kind) end
     local id = "sort:" .. tostring(kind)
@@ -147,7 +166,7 @@ function Header.draw_installed_category_button(view, bb, x, y)
     local label_size = P.text_size(label, Theme.scale(128), "small", { bold = true })
     local w = Theme.scale(10) + icon + Theme.scale(6) + label_size.w + Theme.scale(14)
     P.box(bb, x, y, w, h, { border = false, background = Theme.button_bg, radius = math.floor(h / 2) })
-    InlineIcons.paint(bb, "filter", x + Theme.scale(10), y, icon, h, "small", { bold = true, color = Theme.button_text, invert = true })
+    InlineIcons.paint(bb, "filter", x + Theme.scale(10), y, icon, h, { invert = true })
     P.vcenter_text(bb, label, x + Theme.scale(10) + icon + Theme.scale(6), y, label_size.w, h, "small", { bold = true, color = Theme.button_text })
     local callback = function()
         view.app:prompt_installed_category_filter()
@@ -186,7 +205,7 @@ function Header.draw_search_button(view, bb, x, y, kind)
     local label = _("Search")
     local w, label_size = icon_button_width(label, icon)
     P.box(bb, x, y, w, s, { border = false, background = Theme.button_bg, radius = math.floor(s / 2) })
-    InlineIcons.paint(bb, "search", x + Theme.scale(10), y, icon, s, "small", { bold = true, color = Theme.button_text, invert = true })
+    InlineIcons.paint(bb, "search", x + Theme.scale(10), y, icon, s, { invert = true })
     P.vcenter_text(bb, label, x + Theme.scale(10) + icon + Theme.scale(6), y, label_size.w, s, "small", { bold = true, color = Theme.button_text })
     local callback = function() view.app:prompt_filter(kind) end
     local id = "search:" .. kind
@@ -247,7 +266,7 @@ local function draw_queue_clear_button(view, bb, x, y)
         border_color = enabled and Theme.button_bg or Theme.soft,
         radius = math.floor(h / 2),
     })
-    InlineIcons.paint(bb, "clear", x + Theme.scale(7), y, icon, h, "small", { bold = true, color = enabled and Theme.button_text or Theme.muted, invert = enabled })
+    InlineIcons.paint(bb, "clear", x + Theme.scale(7), y, icon, h, { invert = enabled, dim = not enabled })
     P.vcenter_text(bb, label, x + Theme.scale(7) + icon + Theme.scale(6), y, label_size.w, h, "small", { bold = true, color = enabled and Theme.button_text or Theme.muted })
     if enabled then
         local callback = function() view.app:confirm_clear_queue() end
@@ -290,7 +309,13 @@ local function draw_title_bar(view, bb, x, y, w)
         local action_x = title_right - action_s
         Header.draw_actions(view, bb, action_x, toolbar_y(y, h, action_s))
         top_right_control_x = action_x
-        title_right = action_x - Theme.scale(8)
+        local qr_url = Header.package_qr_url(view)
+        if qr_url then
+            local qr_x = action_x - Theme.scale(4) - action_s
+            Header.draw_qr_button(view, bb, qr_x, toolbar_y(y, h, action_s), qr_url)
+            top_right_control_x = qr_x
+        end
+        title_right = top_right_control_x - Theme.scale(8)
     end
     if page == "settings" then
         local logo = Theme.scale(32)

@@ -5,6 +5,7 @@ local Constants = require("zenpm_constants")
 local Font = require("ui/font")
 local Images = require("ui/images")
 local P = require("ui/primitives")
+local Scale = require("ui/scale")
 local Theme = require("ui/theme")
 local _ = require("gettext")
 
@@ -61,7 +62,7 @@ function Nav.draw(view, bb, x, y, w, h)
                     background = Theme.button_bg,
                     radius = math.floor(badge_s / 2),
                 })
-                local badge_face = updates >= 10 and Font:getFace("smallinfofont", Theme.font_from_px(math.floor(badge_s / 2))) or nil
+                local badge_face = updates >= 10 and Font:getFace("smallinfofont", Scale.font_from_px(math.floor(badge_s / 2))) or nil
                 P.center_text_box(bb, tostring(updates), badge_x, badge_y - Theme.scale(3), badge_s, badge_s, "tiny", { bold = true, color = Theme.button_text, face = badge_face })
             end
         end

@@ -272,7 +272,7 @@ func TestReconcileDefaultReposDoesNotAddKindleForge(t *testing.T) {
 	}
 }
 
-func TestReconcileDefaultReposKeepsExistingReaderBackdropRemovable(t *testing.T) {
+func TestReconcileDefaultReposDropsLegacyReaderBackdrop(t *testing.T) {
 	t.Setenv("ZENPM_HOME", filepath.Join(t.TempDir(), "ZenPM"))
 	st, err := Init("host")
 	if err != nil {
@@ -286,35 +286,41 @@ func TestReconcileDefaultReposKeepsExistingReaderBackdropRemovable(t *testing.T)
 	if err := st.WriteCatalog([]CatalogEntry{
 		{ID: "reader", Repo: DefaultZenLabsRepoName},
 		{ID: "readerbackdrop-loaded", Repo: DefaultReaderBackdropRepoName, Category: "wallpapers"},
+		{ID: "readerbackdrop-installed", Repo: DefaultReaderBackdropRepoName, Category: "wallpapers"},
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendInstalled(InstalledEntry{ID: "readerbackdrop-installed", Repo: DefaultReaderBackdropRepoName}); err != nil {
 		t.Fatal(err)
 	}
 	st.SeededRepoURL = ""
 	if err := reconcileDefaultRepos(st); err != nil {
 		t.Fatal(err)
 	}
-	// An install that already had the source keeps it, but may now remove it.
-	kept := legacy
-	kept.Default = false
+	// The automatic default is gone after an update.
 	repos, err := st.ReadRepos()
-	if err != nil || len(repos) != 2 || repos[0] != zenLabs || repos[1] != kept {
+	if err != nil || len(repos) != 1 || repos[0] != zenLabs {
 		t.Fatalf("repos after an update = %#v, %v", repos, err)
 	}
-	// Loaded pages and installed images must survive the update.
+	// Loaded pages go with it; installed images keep the entry uninstalling needs.
 	catalog, err := st.ReadCatalog()
-	if err != nil || len(catalog) != 2 || st.SeededRepoURL != "" {
+	if err != nil || len(catalog) != 2 || catalog[0].ID != "reader" ||
+		catalog[1].ID != "readerbackdrop-installed" || st.SeededRepoURL != "" {
 		t.Fatalf("catalog after an update = %#v, %v, reseeded %q", catalog, err, st.SeededRepoURL)
 	}
 
-	if err := st.WriteRepos([]RepoEntry{zenLabs}); err != nil {
+	// A source the user added on purpose stays.
+	added := legacy
+	added.Default = false
+	if err := st.WriteRepos([]RepoEntry{zenLabs, added}); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcileDefaultRepos(st); err != nil {
 		t.Fatal(err)
 	}
 	repos, err = st.ReadRepos()
-	if err != nil || len(repos) != 1 || hasRepo(repos, DefaultReaderBackdropRepoName) {
-		t.Fatalf("repos after the user removed it = %#v, %v", repos, err)
+	if err != nil || len(repos) != 2 || repos[1] != added {
+		t.Fatalf("repos with a user-added ReaderBackdrop = %#v, %v", repos, err)
 	}
 }
 
