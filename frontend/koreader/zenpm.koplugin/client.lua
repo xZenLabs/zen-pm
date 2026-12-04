@@ -179,7 +179,7 @@ function Client:request(method, path, body, timeout)
         local detail = text ~= "" and text or nil
         local err = http_error(url, numeric_code, detail)
         log_request(log_prefix, started_at, err)
-        return false, err, numeric_code, resp_headers
+        return false, err, numeric_code, resp_headers, text
     end
     if text == "" then
         log_request(log_prefix, started_at, "HTTP " .. numeric_code)
@@ -291,29 +291,46 @@ function Client:refresh_repos(async)
     if async then
         return self:request("POST", "/repo/refresh?async=1", nil, { block = 1, total = 1 })
     end
-    return self:request("POST", "/repo/refresh", nil, REPO_REFRESH_TIMEOUT)
+    local ok, data, code, _headers, body = self:request("POST", "/repo/refresh", nil, REPO_REFRESH_TIMEOUT)
+    if ok then return ok, data, code end
+    -- A failed refresh still names the repositories that could not be fetched.
+    local decoded, details = pcall(JSON.decode, body or "")
+    return ok, data, code, decoded and type(details) == "table" and details or nil
 end
 
 function Client:repo_refresh_status()
     return self:request("GET", "/repo/refresh", nil, { block = 1, total = 1 })
 end
 
+-- The backend explains a failure in its JSON body, such as how long a rate
+-- limit lasts. Show that sentence, not the HTTP status wrapped around it.
+local function backend_error(ok, data, code, headers, body)
+    if not ok then
+        local decoded, details = pcall(JSON.decode, body or "")
+        if decoded and type(details) == "table" and type(details.error) == "string" and details.error ~= "" then
+            data = details.error
+        end
+    end
+    return ok, data, code, headers
+end
+
 function Client:load_readerbackdrop(page, search, tag, sort_by, collection)
-    return self:request("POST", "/repo/refresh?readerbackdrop=1", {
+    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=1", {
         page = page,
         search = search or "",
         tag = tag or "",
         sort_by = sort_by or "downloads",
         collection = collection or "",
-    }, REPO_REFRESH_TIMEOUT)
+    }, REPO_REFRESH_TIMEOUT))
 end
 
 function Client:readerbackdrop_categories()
-    return self:request("POST", "/repo/refresh?readerbackdrop=categories", nil, REPO_REFRESH_TIMEOUT)
+    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=categories", nil, REPO_REFRESH_TIMEOUT))
 end
 
 function Client:readerbackdrop_collections(page)
-    return self:request("POST", "/repo/refresh?readerbackdrop=collections&page=" .. tostring(page or 1), nil, REPO_REFRESH_TIMEOUT)
+    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=collections&page=" .. tostring(page or 1),
+        nil, REPO_REFRESH_TIMEOUT))
 end
 
 function Client:scan_installed_plugins()

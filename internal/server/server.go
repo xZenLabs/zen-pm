@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 	"github.com/xZenLabs/zen-pm/internal/log"
 	"github.com/xZenLabs/zen-pm/internal/maintenance"
 	"github.com/xZenLabs/zen-pm/internal/pkg"
@@ -483,7 +484,10 @@ func (s *Server) startCatalogRefresh() *catalogRefresh {
 	s.runBackground(func() {
 		defer close(job.done)
 		job.err = s.repos.Refresh()
-		if job.err != nil {
+		// Refresh has already logged each repository it could not fetch.
+		if failure := (*repo.RefreshError)(nil); errors.As(job.err, &failure) && failure.Partial {
+			log.Warnf("Catalog refreshed without %d unavailable repositories", len(failure.Failed))
+		} else if job.err != nil {
 			log.Warnf("Catalog refresh failed: %v", job.err)
 		}
 		// Partial refreshes still supply useful catalog entries for scanning.
@@ -795,17 +799,18 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		job := s.catalogRefresh
 		s.mu.Unlock()
-		result := map[string]interface{}{"refreshing": false, "ok": true}
+		var err error
+		refreshing := false
 		if job != nil {
 			select {
 			case <-job.done:
-				if job.err != nil {
-					result["ok"], result["error"] = false, job.err.Error()
-				}
+				err = job.err
 			default:
-				result["refreshing"] = true
+				refreshing = true
 			}
 		}
+		result := refreshResult(err)
+		result["refreshing"] = refreshing
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
@@ -816,7 +821,7 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("readerbackdrop") == "categories" {
 		tags, err := s.repos.ReaderBackdropTags()
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			writeSourceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"tags": tags})
@@ -834,7 +839,7 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 		collections, totalPages, err := s.repos.ReaderBackdropCollections(page)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			writeSourceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"collections": collections, "page": page, "total_pages": totalPages})
@@ -860,7 +865,7 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 		totalPages, total, ids, err := s.repos.LoadReaderBackdropPage(request.Page, request.Search, request.Tag, request.SortBy, request.Collection)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			writeSourceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -878,15 +883,54 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	case <-job.done:
 	}
-	err := job.err
-	logTail, _ := tailLog(s.st.LogFile, 200)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"ok": false, "error": err.Error(), "log": logTail,
-		})
+	result := refreshResult(job.err)
+	result["log"], _ = tailLog(s.st.LogFile, 200)
+	status := http.StatusOK
+	if result["ok"] == false {
+		status = http.StatusInternalServerError
+	}
+	writeJSON(w, status, result)
+}
+
+// writeSourceError passes a source's rate limit on to the client as a 429 with
+// the wait, so it can tell "try again later" from a broken source.
+func writeSourceError(w http.ResponseWriter, err error) {
+	var limited *repo.RateLimitedError
+	if errors.As(err, &limited) {
+		seconds := int((limited.RetryAfter() + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{"error": limited.Error(), "retry_after": seconds})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "log": logTail})
+	writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+}
+
+// refreshResult names the repositories a refresh could not fetch. When others
+// did update, it is a success marked partial: clients must still reload the catalog.
+func refreshResult(err error) map[string]interface{} {
+	result := map[string]interface{}{"ok": true}
+	var failure *repo.RefreshError
+	if errors.As(err, &failure) {
+		failed := make([]map[string]interface{}, 0, len(failure.Failed))
+		for _, source := range failure.Failed {
+			item := map[string]interface{}{"name": source.Name, "error": source.Err.Error()}
+			if status := (*httpdiag.StatusError)(nil); errors.As(source.Err, &status) {
+				item["status"] = status.StatusCode
+			} else if limited := (*repo.RateLimitedError)(nil); errors.As(source.Err, &limited) {
+				item["status"] = http.StatusTooManyRequests
+			}
+			failed = append(failed, item)
+		}
+		result["failed"] = failed
+		if failure.Partial {
+			result["partial"], result["warning"] = true, err.Error()
+			return result
+		}
+	}
+	if err != nil {
+		result["ok"], result["error"] = false, err.Error()
+	}
+	return result
 }
 
 func (s *Server) handleKOReaderPluginScan(w http.ResponseWriter, r *http.Request) {
@@ -1339,7 +1383,11 @@ func (s *Server) handlePackagePreview(w http.ResponseWriter, r *http.Request, id
 			job = &previewJob{done: make(chan struct{})}
 			s.previewJobs[entry.IconURL] = job
 			s.runBackground(func() {
-				job.file, job.transparent, job.err = s.readmeImages.PrepareURL(entry.IconURL)
+				// Thumbnails wait out the site's rate limit like its API does.
+				job.err = s.repos.GuardReaderBackdrop(func() (err error) {
+					job.file, job.transparent, err = s.readmeImages.PrepareURL(entry.IconURL)
+					return err
+				})
 				close(job.done)
 			})
 		}
@@ -1360,7 +1408,7 @@ func (s *Server) handlePackagePreview(w http.ResponseWriter, r *http.Request, id
 		}
 		s.mu.Unlock()
 		if job.err != nil {
-			http.Error(w, job.err.Error(), http.StatusBadGateway)
+			writeSourceError(w, job.err)
 			return
 		}
 		if job.transparent {

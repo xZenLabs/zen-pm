@@ -293,7 +293,7 @@ function Reporter:submit(app, title, description, username)
             }, REPORT_TIMEOUT)
             Modals.close_status()
             if submitted then
-                local url = log_url(response) or "https://github.com/AnthonyGress/ZenPackageManager/issues"
+                local url = log_url(response) or "https://github.com/xZenLabs/zen-pm/issues"
                 Modals.notice(_("Bug report submitted!") .. "\n\n" .. url)
             else
                 Modals.info(_("Failed to submit report: ") .. tostring(response or code or _("unknown error")))

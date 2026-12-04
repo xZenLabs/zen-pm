@@ -4431,19 +4431,43 @@ function App:poll_package_action(op, attempt)
     end)
 end
 
+-- Names the repositories a refresh response reports as unavailable, each with
+-- the HTTP status its server answered, e.g. "ReaderBackdrop (HTTP 403)".
+local function unavailable_sources(response)
+    local names = {}
+    local failed = type(response) == "table" and response.failed
+    for _i, source in ipairs(type(failed) == "table" and failed or {}) do
+        if type(source) == "table" and source.name then
+            local name = tostring(source.name)
+            if tonumber(source.status) then
+                name = name .. " (HTTP " .. tostring(source.status) .. ")"
+            end
+            names[#names + 1] = name
+        end
+    end
+    return table.concat(names, ", ")
+end
+
 function App:refresh_repos()
     Modals.status(_("Refreshing repositories..."))
-    local ok, err, status_code = self.client:refresh_repos()
+    -- On success the second value is the response; on failure it is the error,
+    -- and the fourth the backend's description of it.
+    local ok, err, status_code, failure = self.client:refresh_repos()
     Modals.close_status()
     if not ok then
-        -- A refresh failure from the local backend can contain the upstream
-        -- HTTP status too; prefer it over the local HTTP 500 response.
-        for code in tostring(err or ""):gmatch("HTTP%s+(%d%d%d)") do
-            status_code = code
-        end
         local message = _("Refresh failed")
-        if status_code then
-            message = message .. " (HTTP " .. tostring(status_code) .. ")"
+        local sources = unavailable_sources(failure)
+        if sources ~= "" then
+            message = message .. "\n" .. _("Could not refresh repositories: ") .. sources
+        else
+            -- A refresh failure from the local backend can contain the upstream
+            -- HTTP status too; prefer it over the local HTTP 500 response.
+            for code in tostring(err or ""):gmatch("HTTP%s+(%d%d%d)") do
+                status_code = code
+            end
+            if status_code then
+                message = message .. " (HTTP " .. tostring(status_code) .. ")"
+            end
         end
         Modals.info_for(message, Constants.PACKAGE_ERROR_NOTICE_SECONDS)
         return
@@ -4457,11 +4481,15 @@ function App:refresh_repos()
     local found, packages = self:load_packages(false, true)
     self:load_repos(true)
     self:reload_current_page()
-    if found then
-        Modals.info_for(string.format(_("Updated: %d packages"), #packages), Constants.PACKAGE_NOTICE_SECONDS)
-    else
-        Modals.info_for(_("Packages updated"), Constants.PACKAGE_NOTICE_SECONDS)
+    local message = found and string.format(_("Updated: %d packages"), #packages) or _("Packages updated")
+    local seconds = Constants.PACKAGE_NOTICE_SECONDS
+    -- An unavailable source does not stop the others from updating: name it.
+    local failed = unavailable_sources(err)
+    if failed ~= "" then
+        message = message .. "\n" .. _("Could not refresh repositories: ") .. failed
+        seconds = Constants.PACKAGE_ERROR_NOTICE_SECONDS
     end
+    Modals.info_for(message, seconds)
 end
 
 function App:scan_installed_plugins()
@@ -4701,7 +4729,7 @@ function App:toggle_kindle_scriptlets()
         end
     end
 
-    local refreshed, refresh_error = self.client:refresh_repos()
+    local refreshed, refresh_error, _code, failure = self.client:refresh_repos()
     self.busy = false
     Modals.close_status()
     if refreshed then
@@ -4709,7 +4737,8 @@ function App:toggle_kindle_scriptlets()
         self.image_files = {}
         Images.invalidate_cache()
     else
-        Modals.info(_("Could not refresh repositories: ") .. tostring(refresh_error))
+        local sources = unavailable_sources(failure)
+        Modals.info(_("Could not refresh repositories: ") .. (sources ~= "" and sources or tostring(refresh_error)))
     end
     if self.state.page == "settings" then
         self.settings_requires_reload = true

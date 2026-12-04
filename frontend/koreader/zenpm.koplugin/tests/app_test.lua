@@ -1004,6 +1004,17 @@ App.refresh_repos(failed_refresh_app)
 assert(modal_message == "Refresh failed (HTTP 403)")
 assert(failed_refresh_app.state.readme_cache.reader.readme == "Cached README")
 
+-- When every source fails, the backend names them: show that, not its HTTP 500.
+failed_refresh_app.client.refresh_repos = function()
+    return false, "ZenPM backend returned HTTP 500: {}", 500, {
+        ok = false,
+        failed = { { name = "ZenLabs", error = "dial tcp: no route to host" }, { name = "ReaderBackdrop", status = 403 } },
+    }
+end
+App.refresh_repos(failed_refresh_app)
+assert(modal_message == "Refresh failed\nCould not refresh repositories: ZenLabs, ReaderBackdrop (HTTP 403)")
+assert(failed_refresh_app.state.readme_cache.reader.readme == "Cached README")
+
 local refreshed_app = {
     state = {
         readme_cache = { reader = { readme = "Cached README" } },
@@ -1017,6 +1028,20 @@ local refreshed_app = {
 }
 App.refresh_repos(refreshed_app)
 assert(next(refreshed_app.state.readme_cache) == nil)
+assert(modal_message == "Updated: 0 packages")
+
+-- One unavailable source must not stop the others from being reloaded.
+refreshed_app.state.readme_cache.reader = { readme = "Cached README" }
+refreshed_app.client.refresh_repos = function()
+    return true, {
+        ok = true, partial = true,
+        failed = { { name = "ReaderBackdrop", error = "forbidden", status = 403 }, { name = "Offline", error = "timeout" } },
+    }
+end
+refreshed_app.load_packages = function() return true, { {}, {} } end
+App.refresh_repos(refreshed_app)
+assert(next(refreshed_app.state.readme_cache) == nil)
+assert(modal_message == "Updated: 2 packages\nCould not refresh repositories: ReaderBackdrop (HTTP 403), Offline")
 
 local open_refreshes = 0
 local open_catalog_reloads = 0

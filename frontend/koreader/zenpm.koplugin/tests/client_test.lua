@@ -7,6 +7,13 @@ package.preload["json"] = function()
     return {
         encode = function() return '{"scan":true}' end,
         decode = function(value)
+            if value == '{"ok":false,"failed":[{"name":"ReaderBackdrop","status":403}]}' then
+                return { ok = false, failed = { { name = "ReaderBackdrop", status = 403 } } }
+            end
+            if value == '{"error":"ReaderBackdrop is limiting requests; try again in 2 minutes","retry_after":120}' then
+                return { error = "ReaderBackdrop is limiting requests; try again in 2 minutes", retry_after = 120 }
+            end
+            if value == "<html>" then error("not JSON") end
             assert(value == '{"ok":true}')
             return { ok = true }
         end,
@@ -232,6 +239,19 @@ client.request = function(_, method, path, body, timeout)
 end
 assert(client:readerbackdrop_collections(2))
 
+-- A rate limit reaches the user as the backend's sentence, with the wait.
+client.request = function()
+    return false, "ZenPM backend returned HTTP 429: {...}", 429, {},
+        '{"error":"ReaderBackdrop is limiting requests; try again in 2 minutes","retry_after":120}'
+end
+for _i, call in ipairs({ "load_readerbackdrop", "readerbackdrop_categories", "readerbackdrop_collections" }) do
+    local loaded, load_error, load_code = client[call](client, 1)
+    assert(not loaded and load_code == 429, call)
+    assert(load_error == "ReaderBackdrop is limiting requests; try again in 2 minutes", call)
+end
+client.request = function() return false, "ZenPM backend returned HTTP 502: <html>", 502, {}, "<html>" end
+assert(select(2, client:load_readerbackdrop(1)) == "ZenPM backend returned HTTP 502: <html>")
+
 local refresh_requests = {}
 client.request = function(_, method, path, _, timeout)
     refresh_requests[#refresh_requests + 1] = { method, path, timeout.total }
@@ -243,5 +263,17 @@ assert(client:repo_refresh_status())
 assert(refresh_requests[1][1] == "POST" and refresh_requests[1][2] == "/repo/refresh" and refresh_requests[1][3] == 60)
 assert(refresh_requests[2][1] == "POST" and refresh_requests[2][2] == "/repo/refresh?async=1" and refresh_requests[2][3] == 1)
 assert(refresh_requests[3][1] == "GET" and refresh_requests[3][2] == "/repo/refresh" and refresh_requests[3][3] == 1)
+
+-- A failed refresh passes on the backend's list of unavailable repositories.
+client.request = function()
+    return false, "ZenPM backend returned HTTP 500", 500, {},
+        '{"ok":false,"failed":[{"name":"ReaderBackdrop","status":403}]}'
+end
+local refreshed, refresh_error, refresh_code, refresh_failure = client:refresh_repos()
+assert(not refreshed and refresh_error == "ZenPM backend returned HTTP 500" and refresh_code == 500)
+assert(refresh_failure.failed[1].name == "ReaderBackdrop" and refresh_failure.failed[1].status == 403)
+client.request = function() return false, "Could not connect to ZenPM backend" end
+refreshed, refresh_error, refresh_code, refresh_failure = client:refresh_repos()
+assert(not refreshed and refresh_error == "Could not connect to ZenPM backend" and refresh_failure == nil)
 
 print("client tests passed")

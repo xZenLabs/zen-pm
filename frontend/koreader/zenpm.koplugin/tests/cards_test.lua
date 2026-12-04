@@ -763,6 +763,19 @@ do
     focus_boxes["package-qr"].callback()
     assert(qr_url == "https://github.com/o/home")
 
+    -- ReaderBackdrop images link to their page on the site.
+    for _, category in ipairs({ "wallpapers", "screensavers" }) do
+        hit_callbacks, hit_boxes, focus_boxes = {}, {}, {}
+        qr_url = nil
+        Header.draw(details_view({ current_package = {
+            id = "readerbackdrop-abc123", name = "Moonlight", repo = "ReaderBackdrop", category = category,
+            source = "https://www.readerbackdrop.com/backgrounds/abc123",
+        } }, true), {}, 10, 20, 300)
+        assert(hit_boxes["package-qr"], "a ReaderBackdrop image needs the QR button: " .. category)
+        hit_callbacks["package-qr"]()
+        assert(qr_url == "https://www.readerbackdrop.com/backgrounds/abc123")
+    end
+
     for _, case in ipairs({
         { state = { current_package = { name = "Home" } }, can_qr = true },
         { state = { current_package = { name = "Home", source = "owner/home" } }, can_qr = true },

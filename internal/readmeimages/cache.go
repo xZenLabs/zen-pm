@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/cabundle"
+	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 )
 
 const (
@@ -195,11 +196,8 @@ func (c *Cache) Prepare(refs map[string]string) error {
 	if len(failures) == 0 {
 		return nil
 	}
-	messages := make([]string, len(failures))
-	for i, err := range failures {
-		messages[i] = err.Error()
-	}
-	return errors.New(strings.Join(messages, "\n"))
+	// One line per image, as before, with each cause still reachable.
+	return errors.Join(failures...)
 }
 
 func (c *Cache) claim(rawURL, ref string) bool {
@@ -288,7 +286,8 @@ func (c *Cache) download(rawURL string) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("download redirected to an unsafe URL")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+		// The typed status lets a caller honour a rate limit.
+		return nil, "", fmt.Errorf("download: %w", httpdiag.ResponseError(resp))
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadBytes+1))
 	if err != nil {

@@ -1,6 +1,7 @@
 package readmeimages
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -10,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 )
 
 func TestReferencesResolvesMarkdownAndHTMLImages(t *testing.T) {
@@ -100,6 +104,23 @@ func TestPrepareDownloadsResizesAndCachesRasterImage(t *testing.T) {
 	}
 	if downloads != 1 {
 		t.Fatalf("downloads = %d, want cached image to avoid second request", downloads)
+	}
+}
+
+func TestPrepareKeepsTheStatusOfAFailedDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	cache := New(t.TempDir())
+	cache.allowUnsafe = true
+
+	// A caller needs the status and the wait to honour a rate limit.
+	_, _, err := cache.PrepareURL(srv.URL + "/thumbnail.png")
+	var status *httpdiag.StatusError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusTooManyRequests || status.RetryAfter != time.Minute {
+		t.Fatalf("PrepareURL() error = %v, want an HTTP 429 with a one minute wait", err)
 	}
 }
 

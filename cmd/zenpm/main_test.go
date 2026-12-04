@@ -73,6 +73,33 @@ func TestRunPackageListRefreshesEmptyCatalog(t *testing.T) {
 	}
 }
 
+func TestRunPackageListSurvivesAnUnavailableRepository(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/manifest.json" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, `{"packages":[{"id":"reader","name":"Reader","version":"1.0.0","platforms":["host"]}]}`)
+	}))
+	defer srv.Close()
+
+	st := newCLIState(t)
+	if err := st.WriteRepos([]state.RepoEntry{
+		{Name: "broken", URL: srv.URL + "/broken", Priority: 10, Trust: "trusted"},
+		{Name: "test", URL: srv.URL, Priority: 10, Trust: "trusted"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A failed refresh exits the process, which would fail this test.
+	output := captureStdout(t, func() {
+		runPackage(st, repo.New(st), nil, "host", []string{"list"})
+	})
+	if output != "reader | Reader | 1.0.0\n" {
+		t.Fatalf("zenpm list output = %q, want the reachable repository's package", output)
+	}
+}
+
 func newCLIState(t *testing.T) *state.State {
 	t.Helper()
 	t.Setenv("ZENPM_HOME", t.TempDir())

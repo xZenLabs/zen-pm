@@ -161,7 +161,7 @@ paths:
       operationId: repoRefreshStatus
       responses:
         "200":
-          description: Status remains available after completion, including partial refresh errors.
+          description: Status remains available after completion. A refresh that only some repositories failed is reported as `ok` with `partial` set; `failed` names the repositories that could not be fetched.
           content:
             application/json:
               schema:
@@ -171,13 +171,24 @@ paths:
                     type: boolean
                   ok:
                     type: boolean
+                  partial:
+                    type: boolean
+                  failed:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RefreshFailedRepository"
+                  warning:
+                    type: string
                   error:
                     type: string
     post:
       tags:
         - Repositories
       summary: Refresh the merged package catalog
-      description: Fetches all configured repositories, merges catalog entries by priority, and caches uninstall scripts for installed packages.
+      description: >-
+        Fetches all configured repositories, merges catalog entries by priority, and caches uninstall scripts for installed packages.
+        A repository that cannot be fetched does not block the others: the catalog is updated from the reachable ones, the
+        unavailable repository keeps its cached packages, and the response is `ok` with `partial` set and the repository listed in `failed`.
       operationId: refreshRepos
       parameters:
         - in: query
@@ -190,7 +201,7 @@ paths:
         "202":
           description: Background refresh accepted.
         "200":
-          description: Catalog refresh completed.
+          description: Catalog refresh completed, possibly without some repositories (`partial`).
           content:
             application/json:
               schema:
@@ -201,14 +212,18 @@ paths:
         "405":
           $ref: "#/components/responses/TextError"
         "500":
-          description: Refresh failed. The response includes the current log tail.
+          description: Refresh failed for every repository (each listed in `failed`), or the catalog could not be written. The response includes the current log tail.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/RefreshResponse"
               example:
                 ok: false
-                error: no repositories configured
+                error: "no repositories could be refreshed: ZenLabs: fetch https://repo.zen-labs.org/manifest.json: HTTP GET https://repo.zen-labs.org/manifest.json returned 503 Service Unavailable"
+                failed:
+                  - name: ZenLabs
+                    error: "fetch https://repo.zen-labs.org/manifest.json: HTTP GET https://repo.zen-labs.org/manifest.json returned 503 Service Unavailable"
+                    status: 503
                 log: ""
   /koreader/plugins/scan:
     post:
@@ -833,12 +848,39 @@ components:
       properties:
         ok:
           type: boolean
+        partial:
+          type: boolean
+          description: Present and true when some repositories could not be refreshed; the others were updated.
+        failed:
+          type: array
+          items:
+            $ref: "#/components/schemas/RefreshFailedRepository"
+          description: The repositories that could not be refreshed. Present when `partial` is true, and when every repository failed.
+        warning:
+          type: string
+          description: Summary of the unavailable repositories. Present when `partial` is true.
         error:
           type: string
           description: Present when `ok` is false.
         log:
           type: string
           description: Tail of the daemon log captured after refresh.
+    RefreshFailedRepository:
+      type: object
+      required:
+        - name
+        - error
+      properties:
+        name:
+          type: string
+          example: ReaderBackdrop
+        error:
+          type: string
+          description: Why the repository could not be fetched.
+        status:
+          type: integer
+          description: HTTP status the repository answered with, when it answered.
+          example: 403
     KOReaderPluginScanResponse:
       type: object
       required:

@@ -318,6 +318,34 @@ paint_view._scroll_dragging = true
 assert(AppView.onSwipeZenPM(paint_view, nil, { ges = "swipe", direction = "south", pos = status_gesture.pos }))
 assert(paint_view._scroll_dragging == false)
 assert(menu_swipes == 3 and menu_taps == 1 and swipe_steps == 0)
+do
+    local backs, scrolls = 0, 0
+    local back_view = setmetatable({
+        app = { state = { page = "advanced_settings" }, go_back = function() backs = backs + 1 end },
+        dimen = { x = 0, y = 0, w = 100, h = 200 },
+        _scroll_list = function() scrolls = scrolls + 1 end,
+    }, { __index = AppView })
+    local function swipe(direction, x)
+        assert(AppView.onSwipeZenPM(back_view, nil, { ges = "swipe", direction = direction, pos = { x = x, y = 60 } }))
+    end
+    for _i, page in ipairs({ "advanced_settings", "updates_settings", "about_settings" }) do
+        back_view.app.state.page = page
+        swipe("east", 33)
+    end
+    assert(backs == 3, "an east swipe from the left third leaves a settings subpage")
+    swipe("east", 34)
+    swipe("west", 10)
+    for _i, page in ipairs({ "settings", "home", "package_details" }) do
+        back_view.app.state.page = page
+        swipe("east", 10)
+    end
+    assert(backs == 3 and scrolls == 0, "other swipes and pages must not go back")
+    back_view.app.state.page = "about_settings"
+    back_view._scroll_dragging = true
+    back_view._end_scroll_drag = function(self) self._scroll_dragging = false end
+    swipe("east", 10)
+    assert(backs == 3, "a scrollbar drag ending as a swipe must not go back")
+end
 local menu_tap_view = {
     koreader_menu_zone = { x = 0, y = 0, w = 100, h = 50 },
     koreader_menu_tap_guard = { x = 70, y = 0, w = 30, h = 50 },

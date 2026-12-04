@@ -26,6 +26,10 @@ local _ = require("gettext")
 
 local Screen = Device.screen
 local FOCUS_NAVBAR_HOLD_DELAY = 0.4
+-- Settings pages one level below the settings root: an east swipe starting in
+-- the left third of the screen goes back, matching ZenOS settings pages.
+local SWIPE_BACK_PAGES = { advanced_settings = true, updates_settings = true, about_settings = true }
+local SWIPE_BACK_EDGE_RATIO = 0.33
 
 local AppView = InputContainer:extend{
     modal = false,
@@ -471,6 +475,11 @@ function AppView:onSwipeZenPM(_, ges)
     local direction = ges.direction
     if direction == "south" and self:in_koreader_menu_zone(ges) then
         return self:show_koreader_menu(ges)
+    end
+    if direction == "east" and SWIPE_BACK_PAGES[self.app.state.page]
+            and ges.pos.x <= self.dimen.w * SWIPE_BACK_EDGE_RATIO then
+        self.app:go_back()
+        return true
     end
     if direction ~= "north" and direction ~= "south" then
         return true

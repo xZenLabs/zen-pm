@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/cabundle"
+	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 	"github.com/xZenLabs/zen-pm/internal/log"
 	"github.com/xZenLabs/zen-pm/internal/state"
 )
@@ -166,6 +167,10 @@ func TestRefreshKeepsCatalogWhenRepositoriesAreUnavailable(t *testing.T) {
 	err = New(st).Refresh()
 	if err == nil {
 		t.Fatal("Refresh() succeeded with no reachable repositories")
+	}
+	if failure := (*RefreshError)(nil); !errors.As(err, &failure) || failure.Partial ||
+		len(failure.Failed) != 1 || failure.Failed[0].Name != "offline" {
+		t.Fatalf("Refresh() with no reachable repositories should name them without being partial, got %v", err)
 	}
 	catalog, err := st.ReadCatalog()
 	if err != nil {
@@ -359,12 +364,19 @@ func TestRefreshPartialAndEmptyCatalogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New(st)
-	if err := m.Refresh(); err == nil {
-		t.Fatal("partial refresh should report the unavailable repo")
+	var failure *RefreshError
+	if err := m.Refresh(); !errors.As(err, &failure) || !failure.Partial ||
+		len(failure.Failed) != 1 || failure.Failed[0].Name != "offline" {
+		t.Fatalf("partial refresh should name only the unavailable repo, got %v", err)
 	}
 	catalog, err := m.ReadCatalog()
 	if err != nil || len(catalog) != 2 || m.CatalogAge() < 24*time.Hour {
 		t.Fatalf("partial catalog = %#v, error = %v, age = %v", catalog, err, m.CatalogAge())
+	}
+	for _, entry := range catalog {
+		if want := map[string]string{"new": "online", "cached": "offline"}[entry.ID]; entry.Repo != want {
+			t.Fatalf("partial catalog entry %s came from %q, want %q", entry.ID, entry.Repo, want)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"packages":[]}`), 0644); err != nil {
 		t.Fatal(err)
@@ -648,7 +660,7 @@ func TestReaderBackdropCollections(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	collections, pages, err := fetchReaderBackdropCollections(srv.URL, 2)
+	collections, pages, err := fetchReaderBackdropCollections(srv.URL, t.TempDir(), 2)
 	if err != nil || pages != 2 || len(collections) != 1 || collections[0].ID != "books" || collections[0].ImageCount != 101 {
 		t.Fatalf("collections=%v pages=%d err=%v", collections, pages, err)
 	}
@@ -660,7 +672,7 @@ func TestReaderBackdropCollections(t *testing.T) {
 	if err != nil || pages != 2 || total != 25 || len(entries) != 1 || entries[0].ID != "readerbackdrop-collection2" || imageRequests.Load() != 2 {
 		t.Fatalf("second page: entries=%v pages=%d total=%d err=%v", entries, pages, total, err)
 	}
-	entries, pages, total, err = fetchReaderBackdropCollection("ReaderBackdrop", srv.URL, 10, "empty", 1)
+	entries, pages, total, err = fetchReaderBackdropCollection("ReaderBackdrop", srv.URL, 10, t.TempDir(), "empty", 1)
 	if err != nil || pages != 1 || total != 0 || len(entries) != 0 {
 		t.Fatalf("empty collection: entries=%v pages=%d total=%d err=%v", entries, pages, total, err)
 	}
@@ -768,7 +780,7 @@ func TestAddTLSClockHintLeavesExpiredCertificateErrorUnchanged(t *testing.T) {
 
 func TestFetchCatalogIncludesHTTPFailureDetail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("User-Agent"); got != "ZenPM/1.0 (+https://github.com/xZenLabs/ZenPackageManager)" {
+		if got := r.Header.Get("User-Agent"); got != "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)" {
 			t.Errorf("User-Agent = %q", got)
 		}
 		if got := r.Header.Get("Accept"); got != "application/json, text/plain, */*" {
@@ -809,7 +821,7 @@ func TestFetchHTTPBytesRetriesHeaderTimeout(t *testing.T) {
 }
 
 func TestFetchHTTPBytesRetriesTransientStatus(t *testing.T) {
-	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusServiceUnavailable} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var requests atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -827,6 +839,54 @@ func TestFetchHTTPBytesRetriesTransientStatus(t *testing.T) {
 			}
 			if got := requests.Load(); got != 2 {
 				t.Fatalf("requests = %d, want 2", got)
+			}
+		})
+	}
+}
+
+func TestFetchHTTPBytesHonoursRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		retryAfter string
+		requests   int32
+		minElapsed time.Duration
+	}{
+		// Asking again at once is what a 429 objects to.
+		{"rate limit without a wait", http.StatusTooManyRequests, "", 1, 0},
+		{"short wait", http.StatusTooManyRequests, "1", 2, time.Second},
+		{"long wait", http.StatusTooManyRequests, "120", 1, 0},
+		{"long maintenance", http.StatusServiceUnavailable, "3600", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 {
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(tc.status)
+					return
+				}
+				_, _ = w.Write([]byte("package data"))
+			}))
+			defer srv.Close()
+
+			started := time.Now()
+			data, err := fetchHTTPBytes(srv.URL, srv.Client(), 2)
+			if got := requests.Load(); got != tc.requests {
+				t.Fatalf("requests = %d, want %d", got, tc.requests)
+			}
+			if elapsed := time.Since(started); elapsed < tc.minElapsed || tc.minElapsed == 0 && elapsed > time.Second {
+				t.Fatalf("took %s, want at least %s and no long wait", elapsed, tc.minElapsed)
+			}
+			if tc.requests == 1 {
+				var status *httpdiag.StatusError
+				if !errors.As(err, &status) || status.StatusCode != tc.status {
+					t.Fatalf("error = %v, want HTTP %d", err, tc.status)
+				}
+			} else if err != nil || string(data) != "package data" {
+				t.Fatalf("fetchHTTPBytes() = %q, %v", data, err)
 			}
 		})
 	}
