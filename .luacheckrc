@@ -12,6 +12,11 @@ exclude_files = {
     "frontend/koreader/zenpm.koplugin/tests/**",
 }
 
+-- `_` is gettext and is never a variable: a value that is not needed is named
+-- `_i`, `_j` and so on. LuaCheck drops its unused and shadowing warnings for
+-- the name `_` whatever is set here, so scripts/check-lua-underscore.lua
+-- enforces this in the LuaCheck gate.
+
 -- Keep these existing style findings incremental while LuaCheck gates syntax
 -- errors and undefined globals in the plugin source.
 ignore = {

@@ -54,7 +54,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: true
 
       - name: Run Go tests
@@ -72,7 +72,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: true
 
       - uses: actions/setup-java@v4
@@ -172,7 +172,7 @@ jobs:
 
       - name: Install release build tools
         if: steps.version_check.outputs.skip == 'false'
-        run: brew install upx fonttools
+        run: brew install upx
 
       - name: Build release assets
         if: steps.version_check.outputs.skip == 'false'

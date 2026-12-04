@@ -89,7 +89,7 @@ func FetchReadmeDocument(readmeURL string) (ReadmeDocument, error) {
 	if err != nil {
 		return ReadmeDocument{}, err
 	}
-	req.Header.Set("User-Agent", "ZenPackageManager")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
 	client := cabundle.Client(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
@@ -273,7 +273,7 @@ func githubRequestOnce(path, accept string) (data []byte, retry bool, err error)
 		return nil, false, err
 	}
 	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", "ZenPackageManager")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if token := githubToken(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)

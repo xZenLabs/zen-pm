@@ -101,8 +101,8 @@ func TestInitUsesConfiguredZenLabsRepoURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repos) != 2 || repos[0].Name != DefaultZenLabsRepoName || repos[0].URL != "http://localhost:8000" || !hasRepo(repos, DefaultReaderBackdropRepoName) {
-		t.Fatalf("repos = %#v, want local ZenLabs and ReaderBackdrop repos", repos)
+	if len(repos) != 1 || repos[0].Name != DefaultZenLabsRepoName || repos[0].URL != "http://localhost:8000" {
+		t.Fatalf("repos = %#v, want only the local ZenLabs repo", repos)
 	}
 }
 
@@ -131,8 +131,8 @@ func TestSQLiteStoreSeedsApplicableDefaultsAndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repos) != 2 || !hasRepo(repos, DefaultZenLabsRepoName) || !hasRepo(repos, DefaultReaderBackdropRepoName) || hasRepo(repos, DefaultKindleForgeRepoName) {
-		t.Fatalf("repos = %#v", repos)
+	if len(repos) != 1 || !hasRepo(repos, DefaultZenLabsRepoName) {
+		t.Fatalf("repos = %#v, want only ZenLabs seeded", repos)
 	}
 	if err := st.AppendInstalled(InstalledEntry{ID: "pkg", Version: "1.0.0", Repo: "repo", LauncherAddPending: true, UpdateIgnored: true}); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestReconcileDefaultReposDoesNotAddKindleForge(t *testing.T) {
 		t.Fatal(err)
 	}
 	repos, err := st.ReadRepos()
-	if err != nil || !hasRepo(repos, DefaultReaderBackdropRepoName) || hasRepo(repos, DefaultKindleForgeRepoName) {
+	if err != nil || hasRepo(repos, DefaultReaderBackdropRepoName) || hasRepo(repos, DefaultKindleForgeRepoName) {
 		t.Fatalf("supported repos = %#v, %v", repos, err)
 	}
 
@@ -269,6 +269,135 @@ func TestReconcileDefaultReposDoesNotAddKindleForge(t *testing.T) {
 	repos, err = st.ReadRepos()
 	if err != nil || hasRepo(repos, DefaultKindleForgeRepoName) {
 		t.Fatalf("unsupported repos = %#v, %v", repos, err)
+	}
+}
+
+func TestReconcileDefaultReposDropsLegacyReaderBackdrop(t *testing.T) {
+	t.Setenv("ZENPM_HOME", filepath.Join(t.TempDir(), "ZenPM"))
+	st, err := Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zenLabs := RepoEntry{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true}
+	legacy := RepoEntry{Name: DefaultReaderBackdropRepoName, URL: DefaultReaderBackdropRepoURL, Priority: 20, Trust: "trusted", Default: true}
+	if err := st.WriteRepos([]RepoEntry{zenLabs, legacy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]CatalogEntry{
+		{ID: "reader", Repo: DefaultZenLabsRepoName},
+		{ID: "readerbackdrop-loaded", Repo: DefaultReaderBackdropRepoName, Category: "wallpapers"},
+		{ID: "readerbackdrop-installed", Repo: DefaultReaderBackdropRepoName, Category: "wallpapers"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendInstalled(InstalledEntry{ID: "readerbackdrop-installed", Repo: DefaultReaderBackdropRepoName}); err != nil {
+		t.Fatal(err)
+	}
+	st.SeededRepoURL = ""
+	if err := reconcileDefaultRepos(st); err != nil {
+		t.Fatal(err)
+	}
+	// The automatic default is gone after an update.
+	repos, err := st.ReadRepos()
+	if err != nil || len(repos) != 1 || repos[0] != zenLabs {
+		t.Fatalf("repos after an update = %#v, %v", repos, err)
+	}
+	// Loaded pages go with it; installed images keep the entry uninstalling needs.
+	catalog, err := st.ReadCatalog()
+	if err != nil || len(catalog) != 2 || catalog[0].ID != "reader" ||
+		catalog[1].ID != "readerbackdrop-installed" || st.SeededRepoURL != "" {
+		t.Fatalf("catalog after an update = %#v, %v, reseeded %q", catalog, err, st.SeededRepoURL)
+	}
+
+	// When another default changes too, the whole catalog is reset. Installed
+	// images still keep their entry: no refresh brings it back without the source.
+	if err := st.WriteRepos([]RepoEntry{{Name: DefaultZenLabsRepoName, URL: "https://old.example"}, legacy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]CatalogEntry{
+		{ID: "reader", Repo: DefaultZenLabsRepoName},
+		{ID: "readerbackdrop-loaded", Repo: DefaultReaderBackdropRepoName},
+		{ID: "readerbackdrop-installed", Repo: DefaultReaderBackdropRepoName},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileDefaultRepos(st); err != nil {
+		t.Fatal(err)
+	}
+	repos, err = st.ReadRepos()
+	catalog, catalogErr := st.ReadCatalog()
+	if err != nil || len(repos) != 1 || repos[0] != zenLabs ||
+		catalogErr != nil || len(catalog) != 1 || catalog[0].ID != "readerbackdrop-installed" {
+		t.Fatalf("after a full reset: repos = %#v, %v; catalog = %#v, %v", repos, err, catalog, catalogErr)
+	}
+
+	// A source the user added on purpose stays.
+	added := legacy
+	added.Default = false
+	if err := st.WriteRepos([]RepoEntry{zenLabs, added}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileDefaultRepos(st); err != nil {
+		t.Fatal(err)
+	}
+	repos, err = st.ReadRepos()
+	if err != nil || len(repos) != 2 || repos[1] != added {
+		t.Fatalf("repos with a user-added ReaderBackdrop = %#v, %v", repos, err)
+	}
+}
+
+// failingCatalogStore cannot write the catalog while failing is set.
+type failingCatalogStore struct {
+	Store
+	failing bool
+}
+
+func (s *failingCatalogStore) WriteCatalog(entries []CatalogEntry) error {
+	if s.failing {
+		return errors.New("disk full")
+	}
+	return s.Store.WriteCatalog(entries)
+}
+
+func TestReconcileDefaultReposRetriesReaderBackdropCleanup(t *testing.T) {
+	t.Setenv("ZENPM_HOME", filepath.Join(t.TempDir(), "ZenPM"))
+	st, err := Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	zenLabs := RepoEntry{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true}
+	legacy := RepoEntry{Name: DefaultReaderBackdropRepoName, URL: DefaultReaderBackdropRepoURL, Priority: 20, Trust: "trusted", Default: true}
+	if err := st.WriteRepos([]RepoEntry{zenLabs, legacy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]CatalogEntry{
+		{ID: "reader", Repo: DefaultZenLabsRepoName},
+		{ID: "readerbackdrop-loaded", Repo: DefaultReaderBackdropRepoName},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store := &failingCatalogStore{Store: st.store, failing: true}
+	st.store = store
+
+	// A start that cannot clean the catalog fails, and leaves the work in place.
+	if err := reconcileDefaultRepos(st); err == nil {
+		t.Fatal("a failed catalog cleanup was not reported")
+	}
+	if repos, err := st.ReadRepos(); err != nil || len(repos) != 2 {
+		t.Fatalf("repos after a failed cleanup = %#v, %v; want the legacy source kept for the retry", repos, err)
+	}
+
+	// The next start finishes it.
+	store.failing = false
+	if err := reconcileDefaultRepos(st); err != nil {
+		t.Fatal(err)
+	}
+	repos, err := st.ReadRepos()
+	catalog, catalogErr := st.ReadCatalog()
+	if err != nil || len(repos) != 1 || repos[0] != zenLabs ||
+		catalogErr != nil || len(catalog) != 1 || catalog[0].ID != "reader" {
+		t.Fatalf("after the retry: repos = %#v, %v; catalog = %#v, %v", repos, err, catalog, catalogErr)
 	}
 }
 

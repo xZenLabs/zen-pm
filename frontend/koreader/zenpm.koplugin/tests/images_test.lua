@@ -2,7 +2,16 @@ local source = debug.getinfo(1, "S").source:gsub("^@", "")
 local root = assert(source:match("^(.*)/tests/[^/]+$"))
 package.path = root .. "/?.lua;" .. package.path
 
-local lfs = require("lfs")
+-- LuaFileSystem, or the copy built with the KOReader emulator ($KOREADER_DIR, else ../koreader).
+local ok_lfs, lfs = pcall(require, "lfs")
+if not ok_lfs then
+    local koreader = os.getenv("KOREADER_DIR") or root .. "/../../../../koreader"
+    local found = assert(io.popen('ls -d "' .. koreader .. '"/base/build/*/libs/libkoreader-lfs.so 2>/dev/null'))
+    local library = found:read("*l")
+    found:close()
+    lfs = assert(library and package.loadlib(library, "luaopen_lfs"),
+        "images_test needs LuaFileSystem: install lfs or build the KOReader emulator")()
+end
 local cache_root = os.tmpname()
 os.remove(cache_root)
 assert(lfs.mkdir(cache_root))
@@ -84,7 +93,7 @@ assert(downloads == 1)
 local preview_path = "/packages/readerbackdrop-test/preview"
 local requested_preview
 local preview_file = assert(Images.file_for({
-    download = function(_, value)
+    download = function(_i, value)
         requested_preview = value
         return true, "preview image", 200, {
             ["content-type"] = "image/png",

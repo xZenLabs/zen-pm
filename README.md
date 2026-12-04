@@ -6,7 +6,7 @@ one interface.
 
 ![ZenPM banner](docs/images/zen_banner_zenpm.png)
 
-[Website](https://zen-labs.org/zen-pm) · [Releases](https://github.com/xZenLabs/ZenPM/releases) · [Installation guide](docs/installation.md) · [Discord](https://discord.gg/Tv2PhrCPQ8)
+[Website](https://zen-labs.org/zen-pm) · [Releases](https://github.com/xZenLabs/zen-pm/releases) · [Installation guide](docs/installation.md) · [Discord](https://discord.gg/Tv2PhrCPQ8)
 
 ZenPM is available as a standalone Kindle app and as a KOReader plugin. The
 same package model supports KOReader on Kindle, Kobo, Android, Linux, and
@@ -60,7 +60,7 @@ If you have ZenOS, install ZenPM from **Extras > Install ZenPM**.
 
 Otherwise:
 
-Download files from the [latest release](https://github.com/xZenLabs/ZenPM/releases).
+Download files from the [latest release](https://github.com/xZenLabs/zen-pm/releases).
 Use files from the same release. Beta releases are prereleases; enable **Beta
 updates** in ZenPM only if you want in-app beta updates.
 
@@ -198,11 +198,14 @@ compatible Kindle, **Show Kindle Scriptlets** adds KindleForge as an opt-in
 source. User-added repositories are refreshed from their URL and assigned
 trust automatically.
 
-ReaderBackdrop is included as a default source. ZenPM loads its 48 most-downloaded
-public images without an API key. Scroll past the bottom to load another page;
-searching within Wallpapers or Screensavers also searches ReaderBackdrop.
-Wallpapers use its `zen-wallpaper` tag, and **Categories** filters Screensavers
-by ReaderBackdrop's popular tags.
+ReaderBackdrop is an opt-in source: it is not added on new installs, and updates
+remove the copy that older versions added automatically. **Wallpapers** and
+**Screensavers** are temporarily unavailable in the KOReader plugin; their
+Categories entries are grayed out. When they return, opening either without an
+image source offers to add ReaderBackdrop or a custom repository, and
+ReaderBackdrop can be removed again from **Sources**. Scroll past the bottom to load another page; searching within Wallpapers or
+Screensavers also searches ReaderBackdrop. Wallpapers use its `zen-wallpaper`
+tag, and **Categories** filters Screensavers by ReaderBackdrop's popular tags.
 
 ### Updates and removal
 
@@ -263,9 +266,9 @@ unsigned or plain-HTTP repositories accordingly. See the
 
 ## Build and develop
 
-Building requires Go 1.26.10+ and FontTools (pyftsubset). The 32-bit ARM
-e-reader binaries use a separately bootstrapped, patched Go 1.26.10 toolchain
-for old-kernel compatibility. Builds use the SemVer version already in
+Building requires Go 1.26.11+. The 32-bit ARM e-reader binaries use a
+separately bootstrapped, patched Go 1.26.11 toolchain for old-kernel
+compatibility. Builds use the SemVer version already in
 `VERSION` and overwrite the prior `dist/` artifacts. Update `VERSION` and
 `frontend/koreader/zenpm.koplugin/_meta.lua` together only when preparing a new
 release, then run:
@@ -308,4 +311,4 @@ before testing them.
 
 ZenPM is released under the repository's [GPL-3.0 license](LICENSE). Read
 [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change, and use
-[GitHub Issues](https://github.com/xZenLabs/ZenPM/issues) for bugs or ideas.
+[GitHub Issues](https://github.com/xZenLabs/zen-pm/issues) for bugs or ideas.

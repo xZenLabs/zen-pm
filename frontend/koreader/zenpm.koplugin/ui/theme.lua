@@ -47,6 +47,7 @@ function Theme.scale(value)
     return Screen:scaleBySize(value)
 end
 
+--- Device pixels that follow the base font size (icons, gaps): not a getFace size.
 function Theme.font_scale(value)
     local font_ratio = base_font_size / default_base_font_size
     local damped_ratio = 1 + (font_ratio - 1) / 2

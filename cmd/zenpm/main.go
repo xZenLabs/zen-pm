@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -130,7 +131,7 @@ func runRepo(repos *repo.Manager, args []string) {
 		// Priority and trust are backend-determined.
 		priority := repo.UserAddedPriority
 		trust := "trusted"
-		if !repo.IsKindleForgeRepo(args[1], args[2]) {
+		if !repo.IsKindleForgeRepo(args[1], args[2]) && !repo.IsReaderBackdropRepo(args[1], args[2]) {
 			var sigErr error
 			trust, sigErr = repo.VerifyRepoSignature(args[2])
 			if sigErr != nil {
@@ -153,7 +154,7 @@ func runRepo(repos *repo.Manager, args []string) {
 		dieOnErr(repos.Remove(args[1]))
 		fmt.Printf("Removed repo: %s\n", args[1])
 	case "refresh":
-		dieOnErr(repos.Refresh())
+		dieOnErr(refreshRepos(repos))
 		fmt.Println("Repositories refreshed.")
 	default:
 		die("Unknown repo command: " + args[0])
@@ -185,7 +186,7 @@ func runPackage(st *state.State, repos *repo.Manager, pkgs *pkg.Manager, plat st
 		catalog, err := repos.ReadCatalog()
 		dieOnErr(err)
 		if len(catalog) == 0 {
-			dieOnErr(repos.Refresh())
+			dieOnErr(refreshRepos(repos))
 			catalog, err = repos.ReadCatalog()
 			dieOnErr(err)
 		}
@@ -321,6 +322,17 @@ func runServe(st *state.State, repos *repo.Manager, pkgs *pkg.Manager, startedAt
 		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// refreshRepos only warns when some repositories are unavailable: the others
+// have already been written to the catalog.
+func refreshRepos(repos *repo.Manager) error {
+	err := repos.Refresh()
+	if failure := (*repo.RefreshError)(nil); errors.As(err, &failure) && failure.Partial {
+		fmt.Fprintln(os.Stderr, "[ZenPM] Warning: "+err.Error())
+		return nil
+	}
+	return err
 }
 
 func die(msg string) {

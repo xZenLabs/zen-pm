@@ -34,6 +34,9 @@ const (
 	packageFetchTimeout    = 10 * time.Minute
 	packageFetchAttempts   = 2
 	packageFetchRetryDelay = 250 * time.Millisecond
+	// A server's Retry-After is waited out only when it is this short; a longer
+	// one fails the request instead of blocking it.
+	maxRetryAfterWait = 5 * time.Second
 	// User-initiated downloads ride out brief Wi-Fi/DNS drops (1s, 2s backoff).
 	packageDownloadAttempts = 3
 )
@@ -545,7 +548,7 @@ func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir st
 		return nil, 0, 0, fmt.Errorf("invalid ReaderBackdrop page %d", page)
 	}
 	if collection != "" {
-		return fetchReaderBackdropCollection(repoName, repoURL, priority, collection, page)
+		return fetchReaderBackdropCollection(repoName, repoURL, priority, cacheDir, collection, page)
 	}
 	if sortBy == "oldest" {
 		_, totalPages, total, err := fetchReaderBackdropPage(repoName, repoURL, priority, cacheDir, 1, search, tag, "createdAt", "")
@@ -566,7 +569,7 @@ func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir st
 		query += "&tag=" + url.QueryEscape(tag)
 	}
 	apiURL := joinURL(repoURL, "api/images")
-	data, err := fetchBytesWithTimeout(apiURL, repositoryFetchTimeout, query)
+	data, err := readerBackdropGet(cacheDir, apiURL, query, decodesAs[readerBackdropResponse])
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("fetch %s?%s: %w", apiURL, query, err)
 	}
@@ -579,9 +582,9 @@ func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir st
 	return parseReaderBackdropCatalog(repoName, repoURL, priority, response.Images), response.TotalPages, response.Total, nil
 }
 
-func fetchReaderBackdropCollection(repoName, repoURL string, priority int, collection string, page int) ([]*CatalogEntry, int, int, error) {
+func fetchReaderBackdropCollection(repoName, repoURL string, priority int, cacheDir, collection string, page int) ([]*CatalogEntry, int, int, error) {
 	apiURL := joinURL(repoURL, "api/collections/"+url.PathEscape(collection))
-	data, err := fetchBytesWithTimeout(apiURL, repositoryFetchTimeout, "limit=24&page="+strconv.Itoa(page))
+	data, err := readerBackdropGet(cacheDir, apiURL, "limit=24&page="+strconv.Itoa(page), decodesAs[readerBackdropResponse])
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -592,15 +595,16 @@ func fetchReaderBackdropCollection(repoName, repoURL string, priority int, colle
 	return parseReaderBackdropCatalog(repoName, repoURL, priority, response.Images), max(1, response.ImagesTotalPages), response.ImagesTotal, nil
 }
 
-func fetchReaderBackdropCollections(repoURL string, page int) ([]ReaderBackdropCollection, int, error) {
-	data, err := fetchBytesWithTimeout(joinURL(repoURL, "api/collections"), repositoryFetchTimeout, "limit=12&page="+strconv.Itoa(page))
-	if err != nil {
-		return nil, 0, err
-	}
-	var response struct {
+func fetchReaderBackdropCollections(repoURL, cacheDir string, page int) ([]ReaderBackdropCollection, int, error) {
+	type collectionsResponse struct {
 		Collections []ReaderBackdropCollection `json:"collections"`
 		TotalPages  int                        `json:"totalPages"`
 	}
+	data, err := readerBackdropGet(cacheDir, joinURL(repoURL, "api/collections"), "limit=12&page="+strconv.Itoa(page), decodesAs[collectionsResponse])
+	if err != nil {
+		return nil, 0, err
+	}
+	var response collectionsResponse
 	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, 0, fmt.Errorf("parse ReaderBackdrop collections: %w", err)
 	}
@@ -613,8 +617,8 @@ func fetchReaderBackdropCollections(repoURL string, page int) ([]ReaderBackdropC
 	return collections, response.TotalPages, nil
 }
 
-func fetchReaderBackdropTags(repoURL string) ([]ReaderBackdropTag, error) {
-	data, err := fetchBytesWithTimeout(joinURL(repoURL, "api/tags/popular"), repositoryFetchTimeout, "limit=50")
+func fetchReaderBackdropTags(repoURL, cacheDir string) ([]ReaderBackdropTag, error) {
+	data, err := readerBackdropGet(cacheDir, joinURL(repoURL, "api/tags/popular"), "limit=50", decodesAs[[]ReaderBackdropTag])
 	if err != nil {
 		return nil, err
 	}
@@ -1030,7 +1034,7 @@ func FetchToFile(rawURL string, file *os.File) error {
 			return err
 		}
 		log.Warnf("Package fetch attempt %d/%d failed; retrying: %v", attempt, packageDownloadAttempts, err)
-		time.Sleep(time.Duration(attempt) * packageDownloadRetryDelay)
+		time.Sleep(max(time.Duration(attempt)*packageDownloadRetryDelay, retryAfter(err)))
 	}
 	return nil
 }
@@ -1111,7 +1115,7 @@ func fetchHTTPBytes(url string, client *http.Client, attempts int, query ...stri
 			return nil, lastErr
 		}
 		log.Warnf("Package fetch attempt %d/%d failed; retrying: %v", attempt, attempts, lastErr)
-		time.Sleep(time.Duration(attempt) * packageFetchRetryDelay)
+		time.Sleep(max(time.Duration(attempt)*packageFetchRetryDelay, retryAfter(lastErr)))
 	}
 	return nil, lastErr
 }
@@ -1130,8 +1134,7 @@ func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...stri
 	if len(query) != 0 {
 		req.URL.RawQuery = query[0]
 	}
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("User-Agent", "ZenPM/1.0 (+https://github.com/xZenLabs/ZenPackageManager)")
+	setFetchHeaders(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		return retryableFetchError(err), err
@@ -1140,9 +1143,7 @@ func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...stri
 		err := httpdiag.ResponseError(resp)
 		resp.Body.Close()
 		log.Warn(err.Error())
-		retry := resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests ||
-			(resp.StatusCode >= 500 && resp.StatusCode < 600)
-		return retry, err
+		return retryableStatus(resp.StatusCode, retryAfter(err)), err
 	}
 	_, err = io.Copy(dst, resp.Body)
 	resp.Body.Close()
@@ -1150,6 +1151,30 @@ func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...stri
 		return retryableFetchError(err), err
 	}
 	return false, nil
+}
+
+func setFetchHeaders(req *http.Request) {
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
+}
+
+// retryableStatus honours the server's Retry-After: a short wait is retried
+// after it, a long one is not retried. A 429 that names no wait is not retried
+// either, since asking again at once is what it objects to.
+func retryableStatus(status int, wait time.Duration) bool {
+	if wait > 0 {
+		return wait <= maxRetryAfterWait
+	}
+	return status == http.StatusRequestTimeout || (status >= 500 && status < 600)
+}
+
+// retryAfter is the wait a failed response asked for, or zero.
+func retryAfter(err error) time.Duration {
+	var status *httpdiag.StatusError
+	if errors.As(err, &status) {
+		return status.RetryAfter
+	}
+	return 0
 }
 
 func retryableFetchError(err error) bool {

@@ -91,7 +91,7 @@ func (m *Manager) installGenericKOReader(entry *repo.CatalogEntry, override, rel
 	}
 	defer os.Remove(asset.Name())
 	defer asset.Close()
-	if err := repo.FetchToFile(assetURL, asset); err != nil {
+	if err := m.repos.FetchPackageFile(entry, assetURL, asset); err != nil {
 		return "", "", fmt.Errorf("fetch %s: %w", assetURL, err)
 	}
 	root, err := m.koreaderRoot()

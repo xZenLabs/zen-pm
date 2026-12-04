@@ -115,7 +115,7 @@ local function table_separator(line, column_count)
     if not cells or #cells ~= column_count then
         return false
     end
-    for _, cell in ipairs(cells) do
+    for _i, cell in ipairs(cells) do
         if not cell:match("^:?-+:?$") then
             return false
         end
@@ -271,7 +271,7 @@ function Markdown.parse(value)
                     end
                 end
                 if image_blocks then
-                    for _, block in ipairs(image_blocks) do table.insert(blocks, block) end
+                    for _i, block in ipairs(image_blocks) do table.insert(blocks, block) end
                 else
                     table.insert(blocks, { kind = "table", header = header, rows = rows })
                 end

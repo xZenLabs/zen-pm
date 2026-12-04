@@ -1,6 +1,7 @@
 package readmeimages
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -10,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 )
 
 func TestReferencesResolvesMarkdownAndHTMLImages(t *testing.T) {
@@ -50,6 +54,9 @@ func TestPrepareDownloadsResizesAndCachesRasterImage(t *testing.T) {
 	cache.client = server.Client()
 	cache.allowUnsafe = true
 	refs := cache.References("![Large]("+server.URL+"/large.png)", "https://example.invalid/")
+	if file, _, ok := cache.CachedURL(server.URL + "/large.png"); ok || downloads != 0 {
+		t.Fatalf("CachedURL() before a download = %q after %d requests; want a miss and no request", file, downloads)
+	}
 	if err := cache.Prepare(refs); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +87,9 @@ func TestPrepareDownloadsResizesAndCachesRasterImage(t *testing.T) {
 	if fileFromURL, transparent, err := cache.PrepareURL(server.URL + "/large.png"); err != nil || fileFromURL != file || !transparent {
 		t.Fatalf("PrepareURL() = %q, transparent=%t, %v; want %q, true", fileFromURL, transparent, err, file)
 	}
+	if cachedFile, transparent, ok := cache.CachedURL(server.URL + "/large.png"); !ok || cachedFile != file || !transparent || downloads != 1 {
+		t.Fatalf("CachedURL() = %q, transparent=%t, ok=%t after %d requests; want %q, true, true after 1", cachedFile, transparent, ok, downloads, file)
+	}
 
 	handle, err = os.Open(file)
 	if err != nil {
@@ -100,6 +110,27 @@ func TestPrepareDownloadsResizesAndCachesRasterImage(t *testing.T) {
 	}
 	if downloads != 1 {
 		t.Fatalf("downloads = %d, want cached image to avoid second request", downloads)
+	}
+}
+
+func TestPrepareKeepsTheStatusOfAFailedDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Thumbnails identify ZenPM the same way its other requests do.
+		if got := r.Header.Get("User-Agent"); got != httpdiag.UserAgent {
+			t.Errorf("User-Agent = %q, want %q", got, httpdiag.UserAgent)
+		}
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	cache := New(t.TempDir())
+	cache.allowUnsafe = true
+
+	// A caller needs the status and the wait to honour a rate limit.
+	_, _, err := cache.PrepareURL(srv.URL + "/thumbnail.png")
+	var status *httpdiag.StatusError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusTooManyRequests || status.RetryAfter != time.Minute {
+		t.Fatalf("PrepareURL() error = %v, want an HTTP 429 with a one minute wait", err)
 	}
 }
 

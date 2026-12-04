@@ -3,54 +3,64 @@ local TextWidget = require("ui/widget/textwidget")
 
 local M = {}
 
--- Rendered via ZenPM's bundled Symbols Nerd Font subset.
-local nerd_icons = {
-    filter = "\u{f0236}",
-    search = "\u{F0349}",
-    sort = "\u{F04BA}",
-    sort_asc = "\u{F15D}", -- mdi-sort-ascending
-    sort_desc = "\u{F15E}", -- mdi-sort-descending
-    date = "\u{F0150}",
-    star = "\u{F04CE}",
-    clear = "\u{F1147}",
-    info = "\u{F02FD}", -- details
-    details = "\u{F02FD}",
-    update = "\u{F0CE2}",
-    upgrade = "\u{F0CE2}",
-    ignore_updates = "\u{F04E8}",
-    allow_updates = "\u{F04E6}",
-    refresh = "\u{F0450}",
-    sources = "\u{F062C}",
-    settings_bug = "\u{F00E4}",
-    settings = "\u{F0493}",
-    disable = "\u{F04DB}",
-    downgrade = "\u{F062C}",
-    uninstall = "\u{F0156}",
-    enable = "\u{F040A}",
-    remove = "\u{F0374}",
-    remove_queue = "\u{F0A7A}",
-    qrcode = "\u{F0432}",
-    wallabag = "\u{F00C5}", -- mdi-bookmark-plus
-    browser = "\u{F03CC}", -- mdi-open-in-new
-    plugin = "\u{F06A5}",
-    scan_plugins = "\u{F0072}",
-    download = "\u{F01DA}",
-    title = "\u{F04BB}",
-    wallpaper = "\u{F0E09}",
-    settings_advanced = "\u{F1064}",
+-- Inline icon -> Material Design icon, bundled as assets/settings_<icon>.svg (ZenOS's naming).
+local mdi_icons = {
+    filter = "filter_variant",
+    search = "magnify",
+    sort = "sort",
+    sort_asc = "sort_alphabetical_ascending",
+    sort_desc = "sort_alphabetical_descending",
+    date = "clock_outline",
+    star = "star",
+    clear = "sort_variant_remove",
+    info = "information_outline",
+    details = "information_outline",
+    update = "arrow_up_circle_outline",
+    upgrade = "arrow_up_circle_outline",
+    ignore_updates = "sync_off",
+    allow_updates = "sync",
+    refresh = "refresh",
+    sources = "source_branch",
+    settings_bug = "bug",
+    settings = "cog",
+    disable = "stop",
+    downgrade = "source_branch",
+    uninstall = "close",
+    enable = "play",
+    remove = "minus",
+    remove_queue = "trash_can_outline",
+    qrcode = "qrcode",
+    wallabag = "bookmark_plus",
+    browser = "open_in_new",
+    plugin = "power_plug",
+    scan_plugins = "barcode_scan",
+    download = "download",
+    title = "sort_alphabetical_variant",
+    wallpaper = "wallpaper",
+    settings_advanced = "tools",
 }
 
-function M.icon(name)
-    return nerd_icons[name]
+--- Icon file: a ZenOS icon pack's `name` or settings_<icon> artwork, else the bundled SVG.
+function M.file(name)
+    local Images = require("ui/images")
+    local mdi = mdi_icons[name]
+    return Images.custom_icon(name) or mdi and Images.asset("settings_" .. mdi .. ".svg") or nil
 end
 
-function M.paint(bb, name, x, y, w, h, role, opts)
+--- Paints the icon centered in the box. opts: size (cap), invert, dim.
+function M.paint(bb, name, x, y, w, h, opts)
+    opts = opts or {}
     local P = require("ui/primitives")
-    local file = require("ui/images").custom_icon(name)
-    local size = math.min(w, h)
-    if file and P.image(bb, file, x + math.floor((w - size) / 2), y + math.floor((h - size) / 2),
-            size, size, { is_icon = true, invert = opts and opts.invert }) then return end
-    P.center_text_box(bb, M.icon(name), x, y, w, h, role, opts)
+    local size = math.min(w, h, opts.size or w)
+    local icon_x, icon_y = x + math.floor((w - size) / 2), y + math.floor((h - size) / 2)
+    local painted = P.image(bb, M.file(name), icon_x, icon_y, size, size,
+        { is_icon = true, invert = opts.invert })
+    if painted and opts.dim then P.dim(bb, icon_x, icon_y, size, size) end
+    return painted
+end
+
+local function label_icon_size()
+    return require("device").screen:scaleBySize(22)
 end
 
 local spacers = { "\u{2003}", "\u{2002}", " ", "\u{2009}", "\u{200A}" }
@@ -66,55 +76,49 @@ local function text_width(text, face)
     return width
 end
 
-local function padded_icon(icon, icons)
+-- Blank label prefix as wide as the icon column; apply_dialog paints the icon over it.
+local prefix, prefix_face
+local function label_prefix()
     local face = Font:getFace("cfont", 20)
-    local max_width = 0
-    for _name, glyph in pairs(icons) do
-        max_width = math.max(max_width, text_width(glyph, face))
-    end
-
-    local target_width = max_width + text_width("  ", face)
-    local prefix = icon
-    local width = text_width(prefix, face)
+    if prefix and prefix_face == face then return prefix end
+    local target_width = label_icon_size() + require("device").screen:scaleBySize(8)
+    local text, width = "", 0
     while width < target_width do
-        local next_prefix
+        local next_text
         local next_width = width
-        for _, spacer in ipairs(spacers) do
-            local candidate = prefix .. spacer
+        for _i, spacer in ipairs(spacers) do
+            local candidate = text .. spacer
             local candidate_width = text_width(candidate, face)
             if candidate_width <= target_width and candidate_width > next_width then
-                next_prefix = candidate
+                next_text = candidate
                 next_width = candidate_width
             end
         end
-        if not next_prefix then break end
-        prefix = next_prefix
+        if not next_text then break end
+        text = next_text
         width = next_width
     end
+    prefix, prefix_face = text, face
     return prefix
 end
 
 function M.label(name, text)
-    local icon = nerd_icons[name]
-    if require("ui/images").custom_icon(name) then icon = " " end
-    return icon and (padded_icon(icon, nerd_icons) .. text) or text
+    return M.file(name) and (label_prefix() .. text) or text
 end
 
 function M.apply_dialog(dialog)
     local button_table = dialog.buttontable or dialog.button_table
     if not button_table then return end
-    local size = require("device").screen:scaleBySize(22)
+    local size = label_icon_size()
     for i, row in ipairs(dialog.buttons) do
         for j, entry in ipairs(row) do
             local name = entry.zenpm_icon
-            if name and require("ui/images").custom_icon(name) then
+            if name and M.file(name) then
                 local label = button_table.buttons_layout[i][j].label_widget
                 local paint = label.paintTo
                 function label:paintTo(bb, x, y)
                     paint(self, bb, x, y)
-                    M.paint(bb, name, x, y, size, self:getSize().h, "small", {
-                        face = self.face, color = self.fgcolor, bold = self.bold,
-                    })
+                    M.paint(bb, name, x, y, size, self:getSize().h)
                 end
             end
         end

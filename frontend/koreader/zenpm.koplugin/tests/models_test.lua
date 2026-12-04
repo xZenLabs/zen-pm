@@ -113,7 +113,7 @@ for sort_key, expected in pairs({
 }) do
     local sorted = Models.sort_packages(installed_candidates, sort_key, "installed")
     local ids = {}
-    for _, pkg in ipairs(sorted) do table.insert(ids, pkg.id) end
+    for _i, pkg in ipairs(sorted) do table.insert(ids, pkg.id) end
     assert(table.concat(ids) == expected, "Installed priority: " .. sort_key)
 end
 assert(Models.sort_packages(installed_candidates, "stars", "category")[1].id == "a")
@@ -228,11 +228,22 @@ assert(installed_packs[1].installed_version == "1.0.0" and installed_packs[1].up
 assert(installed_packs[2].installed_version == "2.0.0" and not installed_packs[2].update_available)
 assert(installed_packs[1].patch_asset == nil and installed_packs[1].assets == nil)
 assert(Models.package_display_name(icon_pack) == "Solar")
-for _, pack in ipairs(installed_packs) do
+for _i, pack in ipairs(installed_packs) do
     assert(pack.name == "Solar" and Models.package_display_name(pack) == "Solar")
 end
 assert(Models.package_display_name(Models.installed_icon_pack_item({ id = "solar" }, "colour.zip")) == "solar")
 table.insert(require("zenpm_constants").CATEGORIES, { id = "iconpacks", label = "Icon Packs" })
 assert(Models.category_cards({ icon_pack }, false)[4].count == 1)
+
+assert(Models.package_source_url({ source = " https://github.com/owner/plugin.koplugin/ " })
+    == "https://github.com/owner/plugin.koplugin")
+assert(Models.package_source_url({ source = "https://github.com/owner/plugin.git" }) == "https://github.com/owner/plugin")
+assert(Models.package_source_url({ source = "https://codeberg.org/owner/plugin" }) == "https://codeberg.org/owner/plugin")
+assert(Models.package_source_url({ source = "http://example.com" }) == "http://example.com")
+assert(Models.package_source_url({ source = "" }) == nil)
+assert(Models.package_source_url({ source = "owner/plugin" }) == nil)
+assert(Models.package_source_url({ source = "file:///tmp/plugin" }) == nil)
+assert(Models.package_source_url({}) == nil)
+assert(Models.package_source_url(nil) == nil)
 
 print("models tests passed")

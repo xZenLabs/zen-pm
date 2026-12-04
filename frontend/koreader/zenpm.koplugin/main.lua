@@ -12,41 +12,6 @@ local _ = require("gettext")
 local Daemon = require("daemon")
 local Client = dofile(Constants.PLUGIN_DIR .. "/client.lua")
 
-local function plugin_root()
-    local source = debug.getinfo(1, "S").source or ""
-    local path = source:sub(1, 1) == "@" and source:sub(2):match("^(.*)/main%.lua$") or nil
-    if path and path:sub(1, 1) ~= "/" then
-        local ok, lfs = pcall(require, "libs/libkoreader-lfs")
-        local cwd = ok and lfs and lfs.currentdir()
-        if cwd then path = cwd .. "/" .. path end
-    end
-    return path
-end
-
-local function register_nerd_font()
-    local root = plugin_root()
-    if not root then return end
-    local Font = require("ui/font")
-    local FontList = require("fontlist")
-    local font_name = "ZenPMSymbolsNerdFont-Regular.ttf"
-    local font_path = root .. "/fonts/" .. font_name
-
-    FontList:getFontList()
-    for _, path in ipairs(FontList.fontlist) do
-        if path == font_path then
-            font_path = nil
-            break
-        end
-    end
-    if font_path then
-        table.insert(FontList.fontlist, font_path)
-    end
-    for _, fallback in ipairs(Font.fallbacks) do
-        if fallback == font_name then return end
-    end
-    table.insert(Font.fallbacks, font_name)
-end
-
 local function use_zen_confirmation_icon()
     local IconWidget = require("ui/widget/iconwidget")
     if IconWidget.__zenpm_confirmation_icon_patched then return end
@@ -59,6 +24,32 @@ local function use_zen_confirmation_icon()
             local Images = require("ui/images")
             self.file = Images.custom_icon("notice-question") or Images.asset("zen.svg")
         end
+    end
+end
+
+-- USB mass storage unmounts Kobo's onboard filesystem immediately after
+-- KOReader exits. Stop the backend first so it cannot keep that storage busy
+-- and block the handoff.
+--
+-- CloseWidget is not an exit signal: KOReader closes ReaderUI/FileManager on
+-- every book open. Every real exit (quit, restart, USB mass storage, power
+-- off) goes through UIManager:quit, so hook that instead.
+local function stop_backend_on_koreader_exit()
+    local quit = UIManager.quit
+    if UIManager.__zenpm_quit_patched or type(quit) ~= "function" then return end
+    UIManager.__zenpm_quit_patched = true
+
+    local stopped = false
+    function UIManager:quit(exit_code, ...)
+        -- KOReader can call quit() again once the window stack is empty, and
+        -- quit(false) is rejected without exiting.
+        if exit_code ~= false and not stopped then
+            stopped = true
+            pcall(function()
+                Daemon:new():stop_standalone_backend()
+            end)
+        end
+        return quit(self, exit_code, ...)
     end
 end
 
@@ -84,8 +75,8 @@ end
 
 function ZenPM:init()
     I18n.install()
-    pcall(register_nerd_font)
     use_zen_confirmation_icon()
+    stop_backend_on_koreader_exit()
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
     local daemon = Daemon:new()
@@ -151,11 +142,9 @@ function ZenPM.open(plugin)
 end
 
 function ZenPM:onCloseWidget()
-    -- USB mass storage unmounts Kobo's onboard filesystem immediately after
-    -- KOReader closes. Stop the backend first so it cannot keep that storage
-    -- busy and block the handoff.
+    -- Runs on every book open, so keep it cheap: the backend is stopped on
+    -- KOReader exit instead (see stop_backend_on_koreader_exit).
     Launcher.quit()
-    Daemon:new():stop_standalone_backend()
 end
 
 -- KOReader calls this only after the user selects “Remove settings” while

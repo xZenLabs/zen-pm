@@ -42,8 +42,11 @@ function Launcher.open_after_restart(plugin)
 end
 
 function Launcher.quit()
-    if Launcher.app then
-        Launcher.app:close()
+    local app = Launcher.app
+    -- An app closing its book for an update outlives that ReaderUI; see
+    -- App:close_book_before_update.
+    if app and not app.moving_to_file_manager then
+        app:close()
         Launcher.app = nil
     end
     return true

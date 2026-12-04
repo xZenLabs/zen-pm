@@ -15,10 +15,10 @@ If you discover a security vulnerability in this project **please do not open a 
 
 **To report a vulnerability:**
 
-1. Go to the [Security Advisories](https://github.com/xZenLabs/ZenPackageManager/security/advisories) page on GitHub.
+1. Go to the [Security Advisories](https://github.com/xZenLabs/zen-pm/security/advisories) page on GitHub.
 2. Click **"Report a vulnerability"** and fill in the details.
 
-Alternatively, you can reach out directly by opening a [private issue](https://github.com/xZenLabs/ZenPackageManager/issues) and marking it as confidential, or by contacting the maintainer through GitHub.
+Alternatively, you can reach out directly by opening a [private issue](https://github.com/xZenLabs/zen-pm/issues) and marking it as confidential, or by contacting the maintainer through GitHub.
 
 Please include:
 
@@ -32,7 +32,7 @@ Reported vulnerabilities will be reviewed and responded to as promptly as possib
 
 ## Scope
 
-This repository is the [Zen Package Manager (ZenPM)](https://github.com/xZenLabs/ZenPackageManager) — a package manager for jailbroken Kindle (and Kobo) devices, built from a local Go HTTP daemon (`zenpm`) and device frontends (Kindle WAF, KOReader plugin). The primary security surface is:   
+This repository is the [Zen Package Manager (ZenPM)](https://github.com/xZenLabs/zen-pm) — a package manager for jailbroken Kindle (and Kobo) devices, built from a local Go HTTP daemon (`zenpm`) and device frontends (Kindle WAF, KOReader plugin). The primary security surface is:   
 - The local HTTP daemon (`internal/server`), which listens on `127.0.0.1:18765` and accepts requests from the on-device frontend
 - Package install/uninstall execution (`internal/pkg`, `internal/launcher`), which runs scripts on the user's device                                                                                                    
 - Manifest signature verification (`internal/repo`), which checks the ed25519 signature on a repository's `manifest.json` before trusting its contents, including the configurable multi-repository trust policy        

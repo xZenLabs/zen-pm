@@ -14,7 +14,7 @@ package.preload["device"] = function() return { model = "Test device" } end
 package.preload["dbg"] = function()
     return {
         turnOn = function() table.insert(debug_calls, "on") end,
-        setVerbose = function(_, enabled) table.insert(debug_calls, enabled and "verbose" or "quiet") end,
+        setVerbose = function(_i, enabled) table.insert(debug_calls, enabled and "verbose" or "quiet") end,
     }
 end
 package.preload["datastorage"] = function()
@@ -39,7 +39,7 @@ end
 package.preload["ui/uimanager"] = function()
     return {
         forceRePaint = function() submitting_repainted = true end,
-        nextTick = function(_, callback)
+        nextTick = function(_i, callback)
             submitting_ticks = submitting_ticks + 1
             callback()
         end,
@@ -52,7 +52,7 @@ local original_open = io.open
 io.open = function(path, mode)
     if path == "/tmp/zenpm-bugreporter-test/crash.log" then
         return {
-            read = function(_, read_mode)
+            read = function(_i, read_mode)
                 assert(read_mode == "*a")
                 return "crash first\ndhcpd lease renewal\ncrash last\nDHCpd startup"
             end,
@@ -66,7 +66,7 @@ local app = {
         get_log = function()
             return true, "ZenPM log"
         end,
-        request = function(_, method, url, body)
+        request = function(_i, method, url, body)
             assert(method == "POST")
             assert(submitting_repainted)
             assert(submitting_ticks == 2)
@@ -91,8 +91,8 @@ local app = {
 
 local settings = { debug = true, debug_verbose = false }
 _G.G_reader_settings = {
-    isTrue = function(_, key) return settings[key] == true end,
-    saveSetting = function(_, key, value) settings[key] = value end,
+    isTrue = function(_i, key) return settings[key] == true end,
+    saveSetting = function(_i, key, value) settings[key] = value end,
     flush = function() flushed = true end,
 }
 Reporter:show(app)

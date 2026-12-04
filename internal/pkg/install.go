@@ -358,9 +358,10 @@ func (m *Manager) Uninstall(id, asset string) (retErr error) {
 		log.Warnf("Package %s uninstall script missing from catalog; refreshing catalog", id)
 		if err := m.repos.Refresh(); err != nil {
 			log.Warnf("Package %s catalog refresh before uninstall failed: %v", id, err)
-		} else {
-			entry = m.findCatalogEntry(id)
 		}
+		// Look again even after an error: one unavailable repository does not
+		// stop the others from updating the catalog.
+		entry = m.findCatalogEntry(id)
 	}
 
 	if err := m.lockOperation(); err != nil {

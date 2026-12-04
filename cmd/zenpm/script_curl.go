@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/cabundle"
+	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 )
 
 func runScriptCurl(args []string, stdout io.Writer) error {
@@ -27,7 +28,7 @@ func runScriptCurl(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
 	resp, err := cabundle.Client(10 * time.Minute).Do(req)
 	if err != nil {
 		return err

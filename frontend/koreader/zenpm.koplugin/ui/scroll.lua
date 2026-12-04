@@ -78,7 +78,7 @@ function Scroll.draw_scrollbar(view, bb, max_scroll, scroll)
         _thumb_y = thumb_y,
     }
 
-    P.hit(view, thumb_x - touch_w + thumb_w, b.y, touch_w, b.h, function(_, tap_y)
+    P.hit(view, thumb_x - touch_w + thumb_w, b.y, touch_w, b.h, function(_i, tap_y)
         if travel <= 0 then
             return
         end
@@ -167,7 +167,7 @@ function Scroll.scrolled_list(view, bb, items, x, y, w, h, scroll, item_h, gap, 
     Scroll.set_list_bounds(view, x, y, w, h, item_h + gap)
     P.rect(bb, x, y, w, h, Theme.bg)
     local total_h = 0
-    for _ in ipairs(items or {}) do
+    for _i in ipairs(items or {}) do
         total_h = total_h + item_h + gap
     end
     if #(items or {}) > 0 then

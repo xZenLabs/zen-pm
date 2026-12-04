@@ -14,7 +14,7 @@ local C = {
         clock.tv_sec, clock.tv_usec = 0, elapsed * 1000000
         return 0
     end,
-    fcntl = function(_, command, flags)
+    fcntl = function(_i, command, flags)
         assert(command == 4 and flags == 2048)
         nonblocking = true
         return 0
@@ -24,7 +24,7 @@ local C = {
         if backlog_full then errno = 11; return -1 end
         return 0
     end,
-    poll = function(_, _, timeout)
+    poll = function(_i, _j, timeout)
         assert(timeout <= math.floor((1 - elapsed) * 1000), "EINTR must not restart the timeout")
         if interrupted then
             elapsed, errno = elapsed + 0.4, 4
@@ -33,12 +33,12 @@ local C = {
         if stalled then elapsed = elapsed + timeout / 1000; return 0 end
         return 1
     end,
-    send = function(_, _, size)
+    send = function(_i, _j, size)
         sent = sent + 1
         if sent == 1 then errno = 11; return -1 end
         return size
     end,
-    recv = function(_, buffer)
+    recv = function(_i, buffer)
         received = received + 1
         if received == 1 then errno = 11; return -1 end
         if received == 2 then buffer.data = response; return #response end
@@ -69,22 +69,22 @@ local function request()
     return UnixHTTP.request("/tmp/zenpm.sock", "GET", "/log?tail=200", nil, 1)
 end
 
-local status, _, body = request()
+local status, _i, body = request()
 assert(status == 200 and body == "ok" and sent == 2 and received == 3)
 assert(closed == 1)
 
 stalled = true
-local _, _, _, request_error = request()
+local _j, _k, _l, request_error = request()
 assert(request_error:find("timeout", 1, true) and elapsed <= 1)
 assert(closed == 2)
 
 stalled, interrupted = false, true
-_, _, _, request_error = request()
+_j, _k, _l, request_error = request()
 assert(request_error:find("timeout", 1, true) and elapsed < 1.5)
 assert(closed == 3)
 
 interrupted, backlog_full = false, true
-_, _, _, request_error = request()
+_j, _k, _l, request_error = request()
 assert(request_error:find("connect:", 1, true) and elapsed == 0)
 assert(closed == 4)
 print("Unix HTTP deadline tests passed")

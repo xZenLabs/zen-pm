@@ -175,7 +175,7 @@ func downloadAsset(asset releases.ReleaseAsset, destination string) error {
 	if err != nil {
 		return fmt.Errorf("create download request: %w", err)
 	}
-	req.Header.Set("User-Agent", "ZenPackageManager")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
 	resp, err := cabundle.Client(60 * time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("download update: %w", err)

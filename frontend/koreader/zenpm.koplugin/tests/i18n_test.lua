@@ -26,7 +26,7 @@ package.preload["gettext"] = function() return gettext end
 
 local language = "pt_BR"
 G_reader_settings = {
-    readSetting = function(_, key)
+    readSetting = function(_i, key)
         assert(key == "language")
         return language
     end,
@@ -34,14 +34,14 @@ G_reader_settings = {
 
 -- CSS wraps gettext, then ZenOS adds another wrapper around it.
 local sleep_screen = setmetatable({}, {
-    __call = function(_, value)
+    __call = function(_i, value)
         if value == "Theme" then return "External theme" end
         return gettext(value)
     end,
     __index = gettext,
 })
 local outer = setmetatable({}, {
-    __call = function(_, value) return sleep_screen(value) end,
+    __call = function(_i, value) return sleep_screen(value) end,
     __index = sleep_screen,
     __newindex = sleep_screen,
 })
@@ -111,7 +111,7 @@ assert(I18n.dynamic("Games") == "Jogos")
 
 local zenpm_gettext = require("gettext")
 local later_gettext = setmetatable({}, {
-    __call = function(_, value) return zenpm_gettext(value) end,
+    __call = function(_i, value) return zenpm_gettext(value) end,
     __index = zenpm_gettext,
 })
 local zenpm_change_lang = methods.changeLang

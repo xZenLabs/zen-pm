@@ -12,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 	"github.com/xZenLabs/zen-pm/internal/log"
 	"github.com/xZenLabs/zen-pm/internal/pkg"
 	"github.com/xZenLabs/zen-pm/internal/repo"
@@ -91,6 +93,135 @@ func TestCatalogRefreshRunsInBackgroundAndSharesRequests(t *testing.T) {
 	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh", nil))
 	if rec.Code != http.StatusOK || requests.Load() != 2 {
 		t.Fatalf("synchronous refresh: status=%d requests=%d", rec.Code, requests.Load())
+	}
+}
+
+func TestRepoRefreshReportsUnavailableSourceAsPartialSuccess(t *testing.T) {
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	working := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"packages":[{"id":"fresh","name":"Fresh"}]}`)
+	}))
+	defer working.Close()
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer broken.Close()
+	// The broken source is listed first: it must not stop the one after it.
+	sources := []state.RepoEntry{{Name: "broken", URL: broken.URL}, {Name: "working", URL: working.URL}}
+	if err := st.WriteRepos(sources); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]state.CatalogEntry{{ID: "stale", Repo: "working"}, {ID: "cached", Repo: "broken"}}); err != nil {
+		t.Fatal(err)
+	}
+	repos := repo.New(st)
+	srv := New(st, repos, pkg.New(st, repos, "host"), 0)
+
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		rec := httptest.NewRecorder()
+		srv.handleRepoRefresh(rec, httptest.NewRequest(method, "/repo/refresh", nil))
+		var result struct {
+			OK      bool `json:"ok"`
+			Partial bool `json:"partial"`
+			Failed  []struct {
+				Name   string `json:"name"`
+				Error  string `json:"error"`
+				Status int    `json:"status"`
+			} `json:"failed"`
+			Warning    string `json:"warning"`
+			Refreshing bool   `json:"refreshing"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatalf("%s /repo/refresh body = %s: %v", method, rec.Body.String(), err)
+		}
+		if rec.Code != http.StatusOK || !result.OK || !result.Partial || result.Refreshing ||
+			len(result.Failed) != 1 || result.Failed[0].Name != "broken" ||
+			result.Failed[0].Status != http.StatusForbidden || result.Failed[0].Error == "" ||
+			!strings.Contains(result.Warning, "broken") {
+			t.Fatalf("%s /repo/refresh = HTTP %d %s", method, rec.Code, rec.Body.String())
+		}
+	}
+	catalog, err := repos.ReadCatalog()
+	ids := map[string]bool{}
+	for _, entry := range catalog {
+		ids[entry.ID] = true
+	}
+	if err != nil || len(catalog) != 2 || !ids["fresh"] || !ids["cached"] {
+		t.Fatalf("catalog after a partial refresh = %#v, %v", catalog, err)
+	}
+
+	// With no source reachable there is nothing new to load: still an error,
+	// which names the sources too.
+	if err := st.WriteRepos(sources[:1]); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(body, `"ok":false`) ||
+		strings.Contains(body, `"partial"`) || !strings.Contains(body, `"name":"broken"`) ||
+		!strings.Contains(body, `"status":403`) {
+		t.Fatalf("refresh with no reachable source = HTTP %d %s", rec.Code, body)
+	}
+}
+
+func TestReaderBackdropRateLimitReachesTheClient(t *testing.T) {
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer upstream.Close()
+	working := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"packages":[{"id":"fresh","name":"Fresh"}]}`)
+	}))
+	defer working.Close()
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteRepos([]state.RepoEntry{{Name: "working", URL: working.URL}, {Name: "ReaderBackdrop", URL: upstream.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	repos := repo.New(st)
+	srv := New(st, repos, pkg.New(st, repos, "host"), 0)
+
+	for _, target := range []string{
+		"/repo/refresh?readerbackdrop=1", "/repo/refresh?readerbackdrop=categories", "/repo/refresh?readerbackdrop=collections",
+	} {
+		rec := httptest.NewRecorder()
+		srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"page":1}`)))
+		var result struct {
+			Error      string `json:"error"`
+			RetryAfter int    `json:"retry_after"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatalf("%s body = %s: %v", target, rec.Body.String(), err)
+		}
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != strconv.Itoa(result.RetryAfter) ||
+			result.RetryAfter < 110 || result.RetryAfter > 120 ||
+			result.Error != "ReaderBackdrop is limiting requests; try again in 2 minutes" {
+			t.Fatalf("%s = HTTP %d, Retry-After %q, %s", target, rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+		}
+	}
+	// Only the first of them was sent; the rest waited as told.
+	if requests.Load() != 1 {
+		t.Fatalf("ReaderBackdrop got %d requests while rate limiting, want 1", requests.Load())
+	}
+
+	// A refresh still updates the other source, and says why this one did not.
+	rec := httptest.NewRecorder()
+	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"partial":true`) ||
+		!strings.Contains(body, `"name":"ReaderBackdrop"`) || !strings.Contains(body, `"status":429`) || requests.Load() != 1 {
+		t.Fatalf("refresh during a rate limit = HTTP %d %s after %d requests", rec.Code, body, requests.Load())
 	}
 }
 
@@ -307,7 +438,9 @@ type fakeReadmeImagePreparer struct {
 	finished       chan struct{}
 	previewStarted chan struct{}
 	previewRelease chan struct{}
+	cachedURLs     map[string]string
 	previewCalls   atomic.Int32
+	previewErr     error
 	transparent    bool
 }
 
@@ -324,6 +457,11 @@ func (f *fakeReadmeImagePreparer) Prepare(refs map[string]string) error {
 	return nil
 }
 
+func (f *fakeReadmeImagePreparer) CachedURL(rawURL string) (string, bool, bool) {
+	file, ok := f.cachedURLs[rawURL]
+	return file, f.transparent, ok
+}
+
 func (f *fakeReadmeImagePreparer) PrepareURL(rawURL string) (string, bool, error) {
 	f.previewCalls.Add(1)
 	f.rawURL = rawURL
@@ -331,7 +469,7 @@ func (f *fakeReadmeImagePreparer) PrepareURL(rawURL string) (string, bool, error
 		close(f.previewStarted)
 		<-f.previewRelease
 	}
-	return f.file, f.transparent, nil
+	return f.file, f.transparent, f.previewErr
 }
 
 func TestListenUnixBindsSocket(t *testing.T) {
@@ -844,6 +982,66 @@ func TestReaderBackdropUsesPreparedPreview(t *testing.T) {
 	srv.handlePackageAction(rec, httptest.NewRequest(http.MethodGet, "/packages/readerbackdrop-missing/preview?async=1", nil))
 	if rec.Body.String() != "prepared preview" || preparer.previewCalls.Load() != 1 {
 		t.Fatalf("async preview body = %q calls=%d", rec.Body.String(), preparer.previewCalls.Load())
+	}
+}
+
+func TestReaderBackdropThumbnailsShareTheRateLimit(t *testing.T) {
+	var apiRequests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiRequests.Add(1)
+		io.WriteString(w, `[{"name":"quote","count":12}]`)
+	}))
+	defer upstream.Close()
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteRepos([]state.RepoEntry{{Name: "ReaderBackdrop", URL: upstream.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]state.CatalogEntry{
+		{ID: "readerbackdrop-one", Repo: "ReaderBackdrop", Platforms: []string{"koreader"}, IconURL: "https://cdn.example/one.png"},
+		{ID: "readerbackdrop-two", Repo: "ReaderBackdrop", Platforms: []string{"koreader"}, IconURL: "https://cdn.example/two.png"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repositories := repo.New(st)
+	srv := New(st, repositories, pkg.New(st, repositories, "host"), 0)
+	// The first thumbnail is told to slow down.
+	preparer := &fakeReadmeImagePreparer{
+		previewErr: fmt.Errorf("download: %w", &httpdiag.StatusError{StatusCode: http.StatusTooManyRequests, RetryAfter: 2 * time.Minute}),
+	}
+	srv.readmeImages = preparer
+
+	for _, id := range []string{"readerbackdrop-one", "readerbackdrop-two"} {
+		rec := httptest.NewRecorder()
+		srv.handlePackageAction(rec, httptest.NewRequest(http.MethodGet, "/packages/"+id+"/preview", nil))
+		wait, _ := strconv.Atoi(rec.Header().Get("Retry-After"))
+		if rec.Code != http.StatusTooManyRequests || wait < 110 || wait > 120 ||
+			!strings.Contains(rec.Body.String(), "ReaderBackdrop is limiting requests; try again in 2 minutes") {
+			t.Fatalf("%s preview = HTTP %d, Retry-After %q, %s", id, rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+		}
+	}
+	// The second thumbnail was not asked for, and neither is the API.
+	if calls := preparer.previewCalls.Load(); calls != 1 {
+		t.Fatalf("thumbnails requested during the wait = %d, want 1", calls)
+	}
+	// A thumbnail already on disk needs no request, so the wait does not hold it back.
+	cached := filepath.Join(t.TempDir(), "two.png")
+	if err := os.WriteFile(cached, []byte("cached thumbnail"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	preparer.cachedURLs = map[string]string{"https://cdn.example/two.png": cached}
+	cachedRec := httptest.NewRecorder()
+	srv.handlePackageAction(cachedRec, httptest.NewRequest(http.MethodGet, "/packages/readerbackdrop-two/preview", nil))
+	if cachedRec.Code != http.StatusOK || cachedRec.Body.String() != "cached thumbnail" || preparer.previewCalls.Load() != 1 {
+		t.Fatalf("cached thumbnail during the wait = HTTP %d %q after %d requests", cachedRec.Code, cachedRec.Body.String(), preparer.previewCalls.Load())
+	}
+	rec := httptest.NewRecorder()
+	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=categories", nil))
+	if rec.Code != http.StatusTooManyRequests || apiRequests.Load() != 0 {
+		t.Fatalf("tags during a thumbnail rate limit = HTTP %d after %d API requests", rec.Code, apiRequests.Load())
 	}
 }
 

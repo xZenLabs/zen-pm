@@ -104,4 +104,11 @@ return {
         "Better DNS error handling",
         "Show updates on folders (icons/wallpapers)"
     },
+    ["1.7.4"] = {
+        "Fix blank update count badge for 10+ updates on high-res screens",
+        "ReaderBackdrop is no longer added by default, and is removed from existing installs that got it automatically",
+        "Wallpapers and Screensavers are temporarily unavailable",
+        "Replace Nerd Font glyphs with Material Design icons that ZenOS icon packs can theme",
+        "Bug fixes"
+    },
 }

@@ -211,10 +211,9 @@ func seedReposDB(s *State) error {
 		return nil
 	}
 
-	// Default repos seeded on first run.
+	// Default repos seeded on first run. ReaderBackdrop is opt-in.
 	defaults := []RepoEntry{
 		{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true},
-		{Name: DefaultReaderBackdropRepoName, URL: DefaultReaderBackdropRepoURL, Priority: 20, Trust: "trusted", Default: true},
 	}
 
 	// Allow override via env var for custom setups.
@@ -235,7 +234,7 @@ func reconcileDefaultRepos(s *State) error {
 	}
 	changed := false
 	hasZenLabs := false
-	hasReaderBackdrop := false
+	removedReaderBackdrop := false
 
 	filtered := repos[:0]
 	for i := range repos {
@@ -249,16 +248,14 @@ func reconcileDefaultRepos(s *State) error {
 				changed = true
 			}
 		}
-		if IsReaderBackdropRepo(repos[i].Name, repos[i].URL) {
-			hasReaderBackdrop = true
-			if repos[i].Name != DefaultReaderBackdropRepoName || repos[i].URL != DefaultReaderBackdropRepoURL || repos[i].Priority != 20 || repos[i].Trust != "trusted" || !repos[i].Default {
-				repos[i].Name = DefaultReaderBackdropRepoName
-				repos[i].URL = DefaultReaderBackdropRepoURL
-				repos[i].Priority = 20
-				repos[i].Trust = "trusted"
-				repos[i].Default = true
-				changed = true
-			}
+		if IsReaderBackdropRepo(repos[i].Name, repos[i].URL) && repos[i].Default {
+			// ReaderBackdrop used to be an automatic default. Drop that legacy
+			// entry: it is opt-in now. A source added since has no Default and
+			// stays. The versions with the automatic default set Default on
+			// every ReaderBackdrop entry at each start, so one added back then
+			// is stored exactly like the automatic one and goes with it.
+			removedReaderBackdrop = true
+			continue
 		}
 		if IsKindleForgeRepo(repos[i].Name, repos[i].URL) {
 			// KindleForge used to be an automatic default. Remove that legacy
@@ -276,19 +273,65 @@ func reconcileDefaultRepos(s *State) error {
 		repos = append([]RepoEntry{{Name: DefaultZenLabsRepoName, URL: DefaultZenLabsRepoURL, Priority: 10, Trust: "trusted", Default: true}}, repos...)
 		changed = true
 	}
-	if !hasReaderBackdrop {
-		repos = append(repos, RepoEntry{Name: DefaultReaderBackdropRepoName, URL: DefaultReaderBackdropRepoURL, Priority: 20, Trust: "trusted", Default: true})
-		changed = true
-	}
-	if !changed {
+	if !changed && !removedReaderBackdrop {
 		return nil
 	}
+	// The catalog goes first: if it cannot be cleaned, the repositories are
+	// unchanged and the next start finds the same work to do.
+	if !changed {
+		// Only ReaderBackdrop went: keep the rest of the catalog.
+		if err := s.PruneReaderBackdropCatalog(); err != nil {
+			return err
+		}
+		return s.WriteRepos(repos)
+	}
+	// As before, a reset that fails does not stop the start: the next refresh
+	// rebuilds the catalog from the repositories that are left.
+	_ = s.pruneCatalog(false)
 	if err := s.WriteRepos(repos); err != nil {
 		return err
 	}
-	_ = s.WriteCatalog(nil)
 	s.SeededRepoURL = DefaultZenLabsRepoURL
 	return nil
+}
+
+// PruneReaderBackdropCatalog drops cached ReaderBackdrop entries once the
+// source is gone. Installed images stay: uninstalling needs their entry.
+func (s *State) PruneReaderBackdropCatalog() error {
+	return s.pruneCatalog(true)
+}
+
+// pruneCatalog drops the ReaderBackdrop entries of images that are not
+// installed and, unless keepOtherSources is set, every other source's entries.
+// An installed image keeps its entry either way: no refresh brings it back
+// without the source, and uninstalling needs it.
+func (s *State) pruneCatalog(keepOtherSources bool) error {
+	catalog, err := s.ReadCatalog()
+	if err != nil {
+		return err
+	}
+	installed, err := s.ReadInstalled()
+	if err != nil {
+		return err
+	}
+	installedSet := make(map[string]bool, len(installed))
+	for _, entry := range installed {
+		installedSet[entry.ID] = true
+	}
+	kept := catalog[:0]
+	for _, entry := range catalog {
+		keep := keepOtherSources
+		if IsReaderBackdropRepo(entry.Repo, "") {
+			keep = installedSet[entry.ID]
+		}
+		if keep {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) == len(catalog) {
+		return nil
+	}
+	return s.WriteCatalog(kept)
 }
 
 // AllowsKindleWAF reports whether the Kindle WAF and KindleForge are available

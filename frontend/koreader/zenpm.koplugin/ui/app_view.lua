@@ -26,6 +26,10 @@ local _ = require("gettext")
 
 local Screen = Device.screen
 local FOCUS_NAVBAR_HOLD_DELAY = 0.4
+-- Settings pages one level below the settings root: an east swipe starting in
+-- the left third of the screen goes back, matching ZenOS settings pages.
+local SWIPE_BACK_PAGES = { advanced_settings = true, updates_settings = true, about_settings = true }
+local SWIPE_BACK_EDGE_RATIO = 0.33
 
 local AppView = InputContainer:extend{
     modal = false,
@@ -86,7 +90,7 @@ function AppView:init()
 end
 
 function AppView:_focus_target(id)
-    for _, target in ipairs(self.focus_targets or {}) do
+    for _i, target in ipairs(self.focus_targets or {}) do
         if target.id == id then
             return target
         end
@@ -107,7 +111,7 @@ function AppView:_set_focus(id)
 end
 
 function AppView:_find_focus_target(predicate)
-    for _, target in ipairs(self.focus_targets or {}) do
+    for _i, target in ipairs(self.focus_targets or {}) do
         if predicate(target) then
             return target
         end
@@ -233,7 +237,7 @@ function AppView:_move_spatial_focus(target, dx, dy)
     local center_x = target.x + target.w / 2
     local center_y = target.y + target.h / 2
     local best, best_score
-    for _, candidate in ipairs(self.focus_targets or {}) do
+    for _i, candidate in ipairs(self.focus_targets or {}) do
         if candidate.id ~= target.id then
             local candidate_x = candidate.x + candidate.w / 2
             local candidate_y = candidate.y + candidate.h / 2
@@ -271,7 +275,7 @@ function AppView:onZenPMFocusMove(args)
     if target.focus_type == "tab" then
         if dx ~= 0 then
             local tabs = {}
-            for _, candidate in ipairs(self.focus_targets or {}) do
+            for _i, candidate in ipairs(self.focus_targets or {}) do
                 if candidate.focus_type == "tab" then
                     table.insert(tabs, candidate)
                 end
@@ -295,7 +299,7 @@ function AppView:onZenPMFocusMove(args)
                 return true
             end
             local last
-            for _, candidate in ipairs(self.focus_targets or {}) do
+            for _i, candidate in ipairs(self.focus_targets or {}) do
                 if candidate.focus_content then
                     last = candidate
                 end
@@ -376,7 +380,7 @@ end
 -- Gestures
 -- ---------------------------------------------------------------------------
 
-function AppView:onTapZenPM(_, ges)
+function AppView:onTapZenPM(_i, ges)
     local x, y = ges.pos.x, ges.pos.y
     for i = #self.hitboxes, 1, -1 do
         local box = self.hitboxes[i]
@@ -456,7 +460,7 @@ function AppView:onZenPMScroll(steps)
     return true
 end
 
-function AppView:onSwipeZenPM(_, ges)
+function AppView:onSwipeZenPM(_i, ges)
     -- A fast scrollbar drag can terminate as a swipe rather than pan_release.
     -- Finalize the in-progress drag with a clean GL16 repaint and consume the
     -- event, so it neither leaks a stuck drag flag nor double-scrolls via the
@@ -471,6 +475,11 @@ function AppView:onSwipeZenPM(_, ges)
     local direction = ges.direction
     if direction == "south" and self:in_koreader_menu_zone(ges) then
         return self:show_koreader_menu(ges)
+    end
+    if direction == "east" and SWIPE_BACK_PAGES[self.app.state.page]
+            and ges.pos.x <= self.dimen.w * SWIPE_BACK_EDGE_RATIO then
+        self.app:go_back()
+        return true
     end
     if direction ~= "north" and direction ~= "south" then
         return true
@@ -498,7 +507,7 @@ function AppView:_render_scroll_list()
     UIManager:setDirty(self, "ui", Geom:new(region))
 end
 
-function AppView:onPanZenPM(_, ges)
+function AppView:onPanZenPM(_j, ges)
     if ges.mousewheel_direction then
         self._mousewheel_handled = true
         if ges.direction == "north" then
@@ -544,7 +553,7 @@ function AppView:onPanZenPM(_, ges)
     return true
 end
 
-function AppView:onPanReleaseZenPM(_, ges)
+function AppView:onPanReleaseZenPM(_i, ges)
     if ges and ges.from_mousewheel then
         if self._mousewheel_handled then
             self._mousewheel_handled = false

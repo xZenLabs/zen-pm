@@ -42,7 +42,7 @@ assert(not pcall(function() return ffi.C.recv end))
 assert(not pcall(ffi.typeof, "struct sockaddr_un"))
 
 local UnixHTTP = dofile(root .. "/unix_http.lua")
-local status, _, _, request_error = UnixHTTP.request(
+local status, _i, _j, request_error = UnixHTTP.request(
     "/tmp/zenpm-missing-ffi-test.sock", "GET", "/health", nil, 1, "application/json")
 assert(status == nil)
 assert(request_error:find("connect:", 1, true))

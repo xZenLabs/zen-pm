@@ -9,7 +9,7 @@ local underline
 package.preload["ffi/blitbuffer"] = function()
     return { isColor8 = function(color) return type(color) == "number" end }
 end
-package.preload["ui/geometry"] = function() return { new = function(_, value) return value end } end
+package.preload["ui/geometry"] = function() return { new = function(_i, value) return value end } end
 local pixels = {}
 local color_screen = false
 local feedback_box
@@ -17,7 +17,7 @@ local feedback_inset
 local feedback_events = {}
 local screen = {
     isColorScreen = function() return color_screen end,
-    bb = { invertRect = function(_, x, y, w, h)
+    bb = { invertRect = function(_i, x, y, w, h)
         for row = y, y + h - 1 do
             for col = x, x + w - 1 do
                 local index = row * 40 + col
@@ -29,7 +29,7 @@ local screen = {
 package.preload["device"] = function() return { screen = screen } end
 package.preload["ui/uimanager"] = function()
     return {
-        setDirty = function(_, widget, mode, region)
+        setDirty = function(_i, widget, mode, region)
             assert(widget == nil and mode == (color_screen and "ui" or "fast"))
             assert(region.x == feedback_box.x and region.y == feedback_box.y)
             assert(region.w == feedback_box.w and region.h == feedback_box.h)
@@ -51,7 +51,7 @@ package.preload["ui/uimanager"] = function()
 end
 package.preload["ui/widget/imagewidget"] = function()
     return {
-        new = function(_, options)
+        new = function(_i, options)
             image_options = options
             return {
                 paintTo = function()
@@ -100,7 +100,7 @@ local P = require("ui/primitives")
 do
     local TextWidget = require("ui/widget/textwidget")
     local widget_options
-    TextWidget.new = function(_, opts)
+    TextWidget.new = function(_i, opts)
         widget_options = opts
         return {
             getSize = function() return { w = #opts.text, h = 20 + 2 * (opts.padding or 2) } end,
@@ -125,7 +125,7 @@ assert(image_options.invert == nil)
 assert(image_options.alpha == true)
 
 local styled_icons = 0
-package.loaded["common/ui/accent"] = { styleIcon = function(_, active)
+package.loaded["common/ui/accent"] = { styleIcon = function(_i, active)
     assert(active)
     styled_icons = styled_icons + 1
 end }
@@ -134,7 +134,7 @@ assert(image_options.alpha == true and not image_options.invert and styled_icons
 
 do
     local icon_paints = 0
-    package.loaded["ui/widget/iconwidget"] = { new = function(_, options)
+    package.loaded["ui/widget/iconwidget"] = { new = function(_i, options)
         local widget = require("ui/widget/imagewidget"):new(options)
         widget.paintTo = function() icon_paints = icon_paints + 1 end
         return widget
@@ -207,7 +207,7 @@ Theme.button_bg = 2
 local view = { hitboxes = {} }
 local opened
 P.scrollable_paragraph({
-    paintRect = function(_, x, y, w, h)
+    paintRect = function(_i, x, y, w, h)
         underline = { x = x, y = y, w = w, h = h }
     end,
 }, "link", 0, 0, 100, 20, "small", 0, {
@@ -221,14 +221,14 @@ view.hitboxes[1].callback()
 assert(opened == "https://example.com")
 
 local flash_disabled = false
-G_reader_settings = { isFalse = function(_, key)
+G_reader_settings = { isFalse = function(_i, key)
     assert(key == "flash_ui")
     return flash_disabled
 end }
 for index = 0, 40 * 40 - 1 do pixels[index] = 32 end
-for _, color in ipairs({ false, true }) do
+for _i, color in ipairs({ false, true }) do
     color_screen = color
-    for _, size in ipairs({
+    for _j, size in ipairs({
         { 24, 16, inset = 6 }, { 30, 20, inset = 6 }, { 4, 4, inset = 1 },
         { 30, 20, radius = 10, inset = 7 }, { 30, 20, radius = 4, inset = 3 },
         { 30, 20, radius = 99, inset = 7 }, { 20, 21, radius = 10, inset = 7 },
@@ -238,7 +238,7 @@ for _, color in ipairs({ false, true }) do
         feedback_events = {}
         P.flash(feedback_box)
         assert(table.concat(feedback_events, ",") == "dirty,repaint,yield,dirty")
-        for _, pixel in pairs(pixels) do
+        for _k, pixel in pairs(pixels) do
             assert(pixel == 32, "feedback must restore every pixel before the callback")
         end
     end
@@ -267,7 +267,7 @@ assert(zen_flashes == 2 and #feedback_events == 0, "reuse ZenOS's feedback when 
 package.loaded["common/ui/button_feedback"] = nil
 
 local borders = 0
-local border_buffer = { paintBorder = function(_, _, _, _, _, _, _, radius)
+local border_buffer = { paintBorder = function(_i, _j, _k, _l, _m, _n, _o, radius)
     assert(radius == 8, "focus highlights must have rounded corners")
     borders = borders + 1
 end }

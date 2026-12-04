@@ -31,7 +31,7 @@ local function package_has_platform(pkg, platform)
         return false
     end
     platform = tostring(platform or ""):lower()
-    for _, value in ipairs(pkg.platforms) do
+    for _i, value in ipairs(pkg.platforms) do
         if Util.trim(tostring(value or "")):lower() == platform then
             return true
         end
@@ -72,7 +72,7 @@ local function queued_action(view, pkg)
         if #assets == 1 then asset = assets[1].asset end
     end
     local key = tostring(id) .. "\0" .. tostring(asset or "")
-    for _, entry in ipairs(view.app.state.queue or {}) do
+    for _i, entry in ipairs(view.app.state.queue or {}) do
         local self_update = entry.self_update or entry.self_reinstall
         if (self_update and is_zenpm_package(pkg)) or entry.key == key then
             return entry.action
@@ -239,21 +239,21 @@ function Cards.package(view, bb, pkg, x, y, w, opts)
     end
     table.insert(rows, { text = description, w = text_w, role = body_role })
     table.insert(rows, { text = meta_text, w = meta_w, role = body_role, meta = true })
-    for _, row in ipairs(rows) do
+    for _i, row in ipairs(rows) do
         row.size = P.text_size(row.text, row.w, row.role, { bold = row.bold })
     end
 
     -- Equal gap between rows, capped small so lines sit tight, then clamped to
     -- the slack so the last row's bottom can never spill past the card border.
     local total_text_h = 0
-    for _, row in ipairs(rows) do
+    for _i, row in ipairs(rows) do
         total_text_h = total_text_h + row.size.h
     end
     -- Hide only the author when its rendered rows would overlap.
     if author ~= "" and total_text_h > max_bottom - title_y then
         table.remove(rows, 2)
         total_text_h = 0
-        for _, row in ipairs(rows) do
+        for _i, row in ipairs(rows) do
             total_text_h = total_text_h + row.size.h
         end
     end
@@ -267,7 +267,7 @@ function Cards.package(view, bb, pkg, x, y, w, opts)
     local block_h = total_text_h + gap * (#rows - 1)
     local cursor = y + math.floor((h - block_h) / 2)
     cursor = math.max(cursor, title_y)
-    for _, row in ipairs(rows) do
+    for _i, row in ipairs(rows) do
         row.y = cursor
         cursor = cursor + row.size.h + gap
     end
@@ -275,12 +275,12 @@ function Cards.package(view, bb, pkg, x, y, w, opts)
     local last = rows[#rows]
     local overrun = (last.y + last.size.h) - max_bottom
     if overrun > 0 then
-        for _, row in ipairs(rows) do
+        for _i, row in ipairs(rows) do
             row.y = row.y - overrun
         end
     end
 
-    for _, row in ipairs(rows) do
+    for _i, row in ipairs(rows) do
         P.text(bb, row.text, text_x, row.y, row.w, row.role, { bold = row.bold, color = ink })
     end
     local meta_row = rows[#rows]
@@ -468,8 +468,9 @@ function Cards.compact(view, bb, x, y, w, opts)
     local ix = x + pad
     local iy = y + math.floor((h - icon) / 2)
     if not P.image(bb, opts.icon, ix, iy, icon, icon, { is_icon = true }) then
-        P.center_text(bb, opts.icon_fallback or "?", ix, iy + Theme.scale(14), icon, "small", { bold = true })
+        P.center_text(bb, opts.icon_fallback or "?", ix, iy + Theme.scale(14), icon, "small", { bold = true, color = opts.title_color })
     end
+    if opts.dim_icon then P.dim(bb, ix, iy, icon, icon) end
 
     local text_x = x + pad + icon + Theme.scale(12)
     local right_icon = opts.right_icon and math.min(Theme.scale(30), h - Theme.scale(16)) or 0
@@ -477,7 +478,7 @@ function Cards.compact(view, bb, x, y, w, opts)
     local compact = h < m.category_h
     local title_role = opts.title_role or (compact and "card_title" or "heading")
     local subtitle_role = opts.subtitle_role or (compact and "tiny" or "small")
-    local title_opts = { bold = true, padding = opts.text_padding }
+    local title_opts = { bold = true, color = opts.title_color, padding = opts.text_padding }
     local subtitle_opts = { color = opts.subtitle_color, padding = opts.text_padding }
     local title_size = P.text_size(opts.title or "", text_w, title_role, title_opts)
     local sub_size = P.text_size(opts.subtitle or "", text_w, subtitle_role, subtitle_opts)
@@ -502,22 +503,31 @@ end
 
 function Cards.category(view, bb, category, x, y, w, opts)
     opts = opts or {}
+    local unavailable = Models.image_category_unavailable(category.id)
     local empty_image_category = category.count == 0
         and (category.id == "screensavers" or category.id == "wallpapers")
+    local subtitle = tostring(category.count_label or category.count or 0) .. " " .. _("packages")
+    if unavailable then
+        subtitle = _("Temporarily unavailable")
+    elseif empty_image_category then
+        subtitle = ""
+    end
     return Cards.compact(view, bb, x, y, w, {
         height = opts.height,
         icon = Images.asset(category.icon or "packages.svg"),
         icon_fallback = tostring(category.label or "?"):sub(1, 1),
+        dim_icon = unavailable,
         title = I18n.dynamic_or(category.label, _("Category")),
-        subtitle = empty_image_category and ""
-            or tostring(category.count_label or category.count or 0) .. " " .. _("packages"),
+        title_color = unavailable and Theme.muted or nil,
+        subtitle = subtitle,
+        subtitle_color = unavailable and Theme.muted or nil,
         subtitle_gap = 0,
         text_padding = 0,
         border = false,
         radius = false,
         divider = true,
         top_divider = opts.top_divider,
-        callback = function() view.app:show_category_details(category.id) end,
+        callback = function() view.app:open_category(category.id) end,
         hit_id = "category:" .. tostring(category.id),
         focus = opts.focus,
     })

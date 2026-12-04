@@ -7,6 +7,13 @@ package.preload["json"] = function()
     return {
         encode = function() return '{"scan":true}' end,
         decode = function(value)
+            if value == '{"ok":false,"failed":[{"name":"ReaderBackdrop","status":403}]}' then
+                return { ok = false, failed = { { name = "ReaderBackdrop", status = 403 } } }
+            end
+            if value == '{"error":"ReaderBackdrop is limiting requests; try again in 2 minutes","retry_after":120}' then
+                return { error = "ReaderBackdrop is limiting requests; try again in 2 minutes", retry_after = 120 }
+            end
+            if value == "<html>" then error("not JSON") end
             assert(value == '{"ok":true}')
             return { ok = true }
         end,
@@ -85,13 +92,13 @@ local original_lfs = package.loaded["libs/libkoreader-lfs"]
 package.loaded["libs/libkoreader-lfs"] = { currentdir = function() return "/koreader" end }
 local extra_plugin_paths
 _G.G_reader_settings = {
-    readSetting = function(_, key)
+    readSetting = function(_i, key)
         assert(key == "extra_plugin_paths")
         return extra_plugin_paths
     end,
 }
 local scan_dirs
-client.request = function(_, method, path, body)
+client.request = function(_i, method, path, body)
     assert(method == "POST" and path == "/koreader/plugins/scan")
     scan_dirs = body.plugin_dirs
     return true
@@ -123,7 +130,7 @@ assert(unix_request.timeout == 1)
 assert(client:list_packages("kobo,koreader", false))
 assert(unix_request.timeout == 20)
 
-client.request = function(_, method, path, body, timeout)
+client.request = function(_i, method, path, body, timeout)
     assert(method == "GET")
     assert(path == "/packages/example%20package/release-notes?prerelease=1")
     assert(body == nil)
@@ -132,7 +139,7 @@ client.request = function(_, method, path, body, timeout)
 end
 assert(client:get_package_release_notes("example package", true))
 
-client.request = function(_, method, path, body)
+client.request = function(_i, method, path, body)
     assert(method == "GET")
     assert(path == "/packages?platform=koreader&beta=1&alpha=1")
     assert(body == nil)
@@ -140,7 +147,7 @@ client.request = function(_, method, path, body)
 end
 assert(client:list_packages("koreader", false, true, true))
 
-client.request = function(_, method, path, body)
+client.request = function(_i, method, path, body)
     assert(method == "POST")
     assert(path == "/packages/example%20package/update-ignored")
     assert(body.update_ignored == true)
@@ -148,7 +155,7 @@ client.request = function(_, method, path, body)
 end
 assert(client:set_package_updates_ignored("example package", true))
 
-client.request = function(_, method, path, body)
+client.request = function(_i, method, path, body)
     assert(method == "POST")
     assert(path == "/packages/example%20package/update-ignored")
     assert(body.update_ignored == false)
@@ -159,7 +166,7 @@ assert(client:set_package_updates_ignored("example package", false, "1.2.0"))
 
 local requested_timeout
 
-client.request = function(_, method, path, body, timeout)
+client.request = function(_i, method, path, body, timeout)
     assert(method == "GET")
     assert(path == "/packages/example%20package/readme")
     assert(body == nil)
@@ -171,7 +178,7 @@ assert(client:get_package_readme("example package"))
 assert(requested_timeout.block == 10)
 assert(requested_timeout.total == 20)
 
-client.request = function(_, method, path, body, timeout)
+client.request = function(_i, method, path, body, timeout)
     assert(method == "GET")
     assert(path == "/packages/example/releases")
     assert(body == nil)
@@ -183,7 +190,7 @@ assert(client:get_package_releases("example"))
 assert(requested_timeout.block == 10)
 assert(requested_timeout.total == 35)
 
-client.request = function(_, method, path, body)
+client.request = function(_i, method, path, body)
     assert(method == "GET")
     assert(path == "/packages/example/releases?github=1")
     assert(body == nil)
@@ -191,7 +198,7 @@ client.request = function(_, method, path, body)
 end
 assert(client:get_package_releases("example", true))
 
-client.request = function(_, method, path, body)
+client.request = function(_i, method, path, body)
     assert(method == "POST")
     assert(path == "/packages/example/install?release=v2.0.0&github=1")
     assert(body == nil)
@@ -199,7 +206,7 @@ client.request = function(_, method, path, body)
 end
 assert(client:package_action("example", "install", nil, "v2.0.0", true))
 
-client.request = function(_, method, path, body, timeout)
+client.request = function(_i, method, path, body, timeout)
     assert(method == "GET")
     assert(path == "/package-operations/op%201")
     assert(body == nil and timeout == poll_timeout)
@@ -207,7 +214,7 @@ client.request = function(_, method, path, body, timeout)
 end
 assert(client:package_operation("op 1", poll_timeout))
 
-client.request = function(_, method, path, body, timeout)
+client.request = function(_i, method, path, body, timeout)
     assert(method == "POST")
     assert(path == "/repo/refresh?readerbackdrop=1")
     assert(body.page == 2 and body.search == "moon light")
@@ -218,22 +225,35 @@ client.request = function(_, method, path, body, timeout)
 end
 assert(client:load_readerbackdrop(2, "moon light", "minimalist", "createdAt", "library"))
 
-client.request = function(_, method, path, body, timeout)
+client.request = function(_i, method, path, body, timeout)
     assert(method == "POST" and path == "/repo/refresh?readerbackdrop=categories")
     assert(body == nil and timeout.total == 60)
     return true, {}
 end
 assert(client:readerbackdrop_categories())
 
-client.request = function(_, method, path, body, timeout)
+client.request = function(_i, method, path, body, timeout)
     assert(method == "POST" and path == "/repo/refresh?readerbackdrop=collections&page=2")
     assert(body == nil and timeout.total == 60)
     return true, {}
 end
 assert(client:readerbackdrop_collections(2))
 
+-- A rate limit reaches the user as the backend's sentence, with the wait.
+client.request = function()
+    return false, "ZenPM backend returned HTTP 429: {...}", 429, {},
+        '{"error":"ReaderBackdrop is limiting requests; try again in 2 minutes","retry_after":120}'
+end
+for _i, call in ipairs({ "load_readerbackdrop", "readerbackdrop_categories", "readerbackdrop_collections" }) do
+    local loaded, load_error, load_code = client[call](client, 1)
+    assert(not loaded and load_code == 429, call)
+    assert(load_error == "ReaderBackdrop is limiting requests; try again in 2 minutes", call)
+end
+client.request = function() return false, "ZenPM backend returned HTTP 502: <html>", 502, {}, "<html>" end
+assert(select(2, client:load_readerbackdrop(1)) == "ZenPM backend returned HTTP 502: <html>")
+
 local refresh_requests = {}
-client.request = function(_, method, path, _, timeout)
+client.request = function(_i, method, path, _j, timeout)
     refresh_requests[#refresh_requests + 1] = { method, path, timeout.total }
     return true, {}
 end
@@ -243,5 +263,17 @@ assert(client:repo_refresh_status())
 assert(refresh_requests[1][1] == "POST" and refresh_requests[1][2] == "/repo/refresh" and refresh_requests[1][3] == 60)
 assert(refresh_requests[2][1] == "POST" and refresh_requests[2][2] == "/repo/refresh?async=1" and refresh_requests[2][3] == 1)
 assert(refresh_requests[3][1] == "GET" and refresh_requests[3][2] == "/repo/refresh" and refresh_requests[3][3] == 1)
+
+-- A failed refresh passes on the backend's list of unavailable repositories.
+client.request = function()
+    return false, "ZenPM backend returned HTTP 500", 500, {},
+        '{"ok":false,"failed":[{"name":"ReaderBackdrop","status":403}]}'
+end
+local refreshed, refresh_error, refresh_code, refresh_failure = client:refresh_repos()
+assert(not refreshed and refresh_error == "ZenPM backend returned HTTP 500" and refresh_code == 500)
+assert(refresh_failure.failed[1].name == "ReaderBackdrop" and refresh_failure.failed[1].status == 403)
+client.request = function() return false, "Could not connect to ZenPM backend" end
+refreshed, refresh_error, refresh_code, refresh_failure = client:refresh_repos()
+assert(not refreshed and refresh_error == "Could not connect to ZenPM backend" and refresh_failure == nil)
 
 print("client tests passed")

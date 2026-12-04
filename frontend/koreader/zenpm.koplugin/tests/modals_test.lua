@@ -9,7 +9,7 @@ local restart_requested
 package.preload["ui/widget/buttondialog"] = function() return {} end
 package.preload["ui/widget/checkbutton"] = function()
     return {
-        new = function(_, options)
+        new = function(_i, options)
             checkbox = options
             return options
         end,
@@ -17,7 +17,7 @@ package.preload["ui/widget/checkbutton"] = function()
 end
 package.preload["ui/widget/confirmbox"] = function()
     return {
-        new = function(_, options)
+        new = function(_i, options)
             function options:addWidget(widget)
                 self.checkbox = widget
             end
@@ -32,7 +32,7 @@ package.preload["ui/widget/horizontalgroup"] = function() return {} end
 package.preload["ui/widget/horizontalspan"] = function() return {} end
 package.preload["ui/widget/iconwidget"] = function()
     return {
-        new = function(_, options)
+        new = function(_i, options)
             return options
         end,
     }
@@ -41,7 +41,7 @@ package.preload["ui/widget/infomessage"] = function() return {} end
 package.preload["ui/widget/inputdialog"] = function()
     return {
         init = function(self) self.custom_icons_applied = false end,
-        new = function(_, options)
+        new = function(_i, options)
             options.input_text = options.input
             function options:onShowKeyboard() end
             function options:getInputText() return self.input_text end
@@ -71,16 +71,16 @@ package.preload["ui/widget/container/leftcontainer"] = function() return {} end
 package.preload["ui/widget/textwidget"] = function() return {} end
 package.preload["ui/uimanager"] = function()
     return {
-        show = function(_, dialog) shown_dialog = dialog end,
-        close = function(_, dialog) dialog:onCloseWidget() end,
-        nextTick = function(_, callback) callback() end,
+        show = function(_i, dialog) shown_dialog = dialog end,
+        close = function(_i, dialog) dialog:onCloseWidget() end,
+        nextTick = function(_i, callback) callback() end,
     }
 end
 package.preload["logger"] = function() return { info = function() end } end
 package.preload["device"] = function()
     return {
         screen = {
-            scaleBySize = function(_, size) return size end,
+            scaleBySize = function(_i, size) return size end,
         },
     }
 end
@@ -91,7 +91,7 @@ package.preload["models"] = function()
 end
 package.preload["ui/inline_icon_map"] = function()
     return {
-        label = function(_, text) return text end,
+        label = function(_i, text) return text end,
         apply_dialog = function(dialog) dialog.custom_icons_applied = true end,
     }
 end
@@ -160,14 +160,14 @@ shown_dialog.ok_callback()
 assert(ignored_version and ignored_all)
 
 do
-    for _, name in ipairs({
+    for _i, name in ipairs({
         "ui/geometry", "ui/widget/horizontalgroup", "ui/widget/horizontalspan",
         "ui/widget/container/leftcontainer", "ui/widget/textwidget",
     }) do
-        require(name).new = function(_, options) return options end
+        require(name).new = function(_j, options) return options end
     end
     require("ui/font").getFace = function() end
-    require("ui/widget/buttondialog").new = function(_, options)
+    require("ui/widget/buttondialog").new = function(_i, options)
         function options:addWidget() end
         function options:getAddedWidgetAvailableWidth() return 300 end
         function options:onCloseWidget() self.closed = true end

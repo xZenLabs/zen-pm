@@ -348,7 +348,7 @@ function Modals.actions(title, rows, options)
         end
     end
     local buttons = {}
-    for _, row in ipairs(rows or {}) do
+    for _i, row in ipairs(rows or {}) do
         table.insert(buttons, {
             {
                 text = row.icon and InlineIcons.label(row.icon, row.text) or row.text,

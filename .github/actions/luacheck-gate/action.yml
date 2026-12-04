@@ -1,5 +1,5 @@
 name: LuaCheck Gate
-description: Run LuaCheck and fail on any non-zero LuaCheck exit.
+description: Run LuaCheck and the gettext `_` check, and fail if either reports a finding.
 
 runs:
   using: composite
@@ -19,3 +19,8 @@ runs:
     - name: Run LuaCheck
       shell: bash
       run: luacheck -q frontend/koreader/zenpm.koplugin
+
+    # LuaCheck has no rule for this: it exempts the name `_` from its warnings.
+    - name: Check that _ is only gettext
+      shell: bash
+      run: lua scripts/check-lua-underscore.lua frontend/koreader/zenpm.koplugin

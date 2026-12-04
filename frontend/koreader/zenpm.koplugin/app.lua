@@ -26,6 +26,10 @@ local App = {}
 -- Status probes run on KOReader's UI thread and retry on the next poll.
 local PACKAGE_POLL_TIMEOUT = { block = 1, total = 1 }
 
+local function new_readerbackdrop_state()
+    return { enabled = false, page = 1, query = "", tag = "", loaded_tag = "", loading = false }
+end
+
 local function content_load_error_code(status_code, detail)
     local error_code = tonumber(status_code)
     for code in tostring(detail or ""):gmatch("HTTP%s+(%d%d%d)") do
@@ -101,7 +105,7 @@ function App:defer_font_uninstall(pkg, asset)
     local pending = App.load_setting("pending_font_uninstalls", {})
     if type(pending) ~= "table" then pending = {} end
     local id = pkg and pkg.id
-    for _, item in ipairs(pending) do
+    for _i, item in ipairs(pending) do
         if type(item) == "table" and item.id == id then
             self:restart_koreader()
             return
@@ -118,7 +122,7 @@ function App:finish_deferred_font_uninstalls()
     if type(pending) ~= "table" or #pending == 0 then return end
 
     local remaining = {}
-    for _, item in ipairs(pending) do
+    for _i, item in ipairs(pending) do
         if type(item) ~= "table" or type(item.id) ~= "string" or item.id == "" then
             -- Discard malformed state rather than retrying it forever.
         else
@@ -189,7 +193,7 @@ function App:new(plugin)
             visible_categories = {},
             category_packages = {},
             repos = {},
-            readerbackdrop = { enabled = false, page = 1, query = "", tag = "", loaded_tag = "", loading = false },
+            readerbackdrop = new_readerbackdrop_state(),
             readme_cache = {},
             release_notes_cache = {},
             current_package = nil,
@@ -375,7 +379,7 @@ local function package_is_koreader_plugin(pkg)
     if Models.is_patch_package(pkg) or Models.is_direct_asset_package(pkg) then
         return false
     end
-    for _, platform in ipairs(pkg.platforms) do
+    for _i, platform in ipairs(pkg.platforms) do
         if Util.trim(tostring(platform or "")):lower() == "koreader" then
             return true
         end
@@ -393,7 +397,7 @@ local function package_is_kindle_only(pkg)
         return false
     end
     local kindle = false
-    for _, platform in ipairs(pkg.platforms) do
+    for _i, platform in ipairs(pkg.platforms) do
         platform = Util.trim(tostring(platform or "")):lower()
         if platform == "koreader" then
             return false
@@ -464,7 +468,7 @@ local function koreader_plugin_instance(pkg)
     if type(loaded) ~= "table" then return nil end
 
     local by_dir = {}
-    for _, inst in pairs(loaded) do
+    for _i, inst in pairs(loaded) do
         if type(inst) == "table" then
             local dir = koplugin_dir_basename(inst.path)
             if dir and dir ~= "" then
@@ -476,7 +480,7 @@ local function koreader_plugin_instance(pkg)
         end
     end
 
-    for _, candidate in ipairs(koplugin_candidates(pkg)) do
+    for _i, candidate in ipairs(koplugin_candidates(pkg)) do
         if by_dir[candidate] then
             return by_dir[candidate]
         end
@@ -484,21 +488,39 @@ local function koreader_plugin_instance(pkg)
     return nil
 end
 
-function App:open_external_link(url)
-    local rows = {}
+-- Returns the QRMessage widget and screen, or nil on KOReader builds
+-- without QR support.
+local function qr_support()
     local ok_device, Device = pcall(require, "device")
     local ok_qr, QRMessage = pcall(require, "ui/widget/qrmessage")
     if ok_device and Device.screen and ok_qr and QRMessage then
+        return QRMessage, Device.screen
+    end
+end
+
+function App.can_show_qr_code()
+    return qr_support() ~= nil
+end
+
+function App.show_qr_code(_self, url)
+    local QRMessage, screen = qr_support()
+    if not QRMessage or type(url) ~= "string" or url == "" then return false end
+    UIManager:show(QRMessage:new{
+        text = url,
+        width = screen:getWidth(),
+        height = screen:getHeight(),
+    })
+    return true
+end
+
+function App:open_external_link(url)
+    local rows = {}
+    local ok_device, Device = pcall(require, "device")
+    if App.can_show_qr_code() then
         table.insert(rows, {
             icon = "qrcode",
             text = _("Show QR code"),
-            callback = function()
-                UIManager:show(QRMessage:new{
-                    text = url,
-                    width = Device.screen:getWidth(),
-                    height = Device.screen:getHeight(),
-                })
-            end,
+            callback = function() App.show_qr_code(self, url) end,
         })
     end
     local wallabag = koreader_plugin_instance({ plugin_module = "wallabag" })
@@ -568,7 +590,7 @@ local function reset_settings_font_references(settings, directory)
         return false
     end
     local changed = false
-    for _, key in ipairs({
+    for _i, key in ipairs({
         "cre_font", "fallback_font", "monospace_font", "header_font",
         "cre_font_family_fonts", "font_ui_fallbacks", "footer",
     }) do
@@ -601,7 +623,7 @@ local function reset_active_font_before_uninstall(pkg)
         plugin_module_aliases = { "zen_ui" },
     })
     if zen and type(zen.config) == "table" then
-        local _, config_changed = reset_font_references(zen.config, directory)
+        local _i, config_changed = reset_font_references(zen.config, directory)
         if config_changed then
             if type(zen.config.library_font) == "table" then
                 zen.config.library_font.font_face = "default"
@@ -633,7 +655,7 @@ local function find_koplugin_dir(pkg)
     local ok2, discovered = pcall(function() return PluginLoader:_discover() end)
     if not ok2 or type(discovered) ~= "table" then return nil end
     local by_key = {}
-    for _, d in ipairs(discovered) do
+    for _i, d in ipairs(discovered) do
         if type(d) == "table" then
             if type(d.name) == "string" and d.name ~= "" then
                 by_key[d.name] = by_key[d.name] or d.path
@@ -644,7 +666,7 @@ local function find_koplugin_dir(pkg)
             end
         end
     end
-    for _, candidate in ipairs(koplugin_candidates(pkg)) do
+    for _i, candidate in ipairs(koplugin_candidates(pkg)) do
         if by_key[candidate] then
             return by_key[candidate]
         end
@@ -827,7 +849,7 @@ function App:set_package_updates_ignored(pkg, ignored, ignored_version)
         Modals.info(_("Could not update the package preference: ") .. tostring(detail or _("request failed")))
         return false
     end
-    for _, candidate in ipairs(self.state.packages or {}) do
+    for _i, candidate in ipairs(self.state.packages or {}) do
         if tostring(candidate.id or candidate.name or "") == id then
             candidate.update_ignored = ignored == true
                 or (ignored_version ~= nil and tostring(candidate.latest_version or "") == ignored_version)
@@ -876,7 +898,7 @@ end
 function App:installed_update_count()
     local count = 0
     local seen = {}
-    for _, pkg in ipairs(Models.installed_packages(self.state.packages)) do
+    for _i, pkg in ipairs(Models.installed_packages(self.state.packages)) do
         if pkg.installed and pkg.update_available and not pkg.update_ignored then
             local key = queue_key(pkg.id or pkg.name, pkg.icon_pack_asset)
             if not seen[key] then
@@ -893,7 +915,7 @@ function App:queue_all_updates()
     local queued = {}
     local added = 0
     local kindle_only_added = false
-    for _, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(self.state.queue) do
         queued[entry.key] = true
     end
     local packages = Models.installed_packages(self.state.packages)
@@ -1015,7 +1037,7 @@ function App:queue_package_action(pkg, action, asset, opts)
         local zen_ui_warning = Models.is_patch_package(pkg) and self:zen_ui_installed()
         if zen_ui_warning or #conflicts > 0 then
             local names = {}
-            for _, conflict in ipairs(conflicts) do
+            for _i, conflict in ipairs(conflicts) do
                 table.insert(names, package_title(conflict, conflict.id or _("Package")))
             end
             local message = zen_ui_warning and _("ZenOS is installed. Most patches should not be used with ZenOS.") or ""
@@ -1108,7 +1130,7 @@ end
 
 local function conflict_set(pkg)
     local set = {}
-    for _, id in ipairs(type(pkg and pkg.conflicts) == "table" and pkg.conflicts or {}) do
+    for _i, id in ipairs(type(pkg and pkg.conflicts) == "table" and pkg.conflicts or {}) do
         id = Util.trim(tostring(id or "")):lower()
         if id ~= "" then
             set[id] = true
@@ -1122,14 +1144,14 @@ function App:conflicting_packages(pkg)
     if id == "" then return {} end
 
     local present = {}
-    for _, candidate in ipairs(self.state.packages or {}) do
+    for _i, candidate in ipairs(self.state.packages or {}) do
         local candidate_id = package_id(candidate)
         if candidate_id ~= "" and candidate_id ~= id
             and (candidate.installed or #(candidate.installed_assets or {}) > 0) then
             present[candidate_id] = candidate
         end
     end
-    for _, queued in ipairs(self.state.queue or {}) do
+    for _i, queued in ipairs(self.state.queue or {}) do
         local candidate_id = package_id(queued.pkg)
         if candidate_id ~= "" and candidate_id ~= id then
             if action_installs_package(queued.action) then
@@ -1155,7 +1177,7 @@ function App:conflicting_packages(pkg)
 end
 
 function App:zen_ui_installed()
-    for _, candidate in ipairs(self.state.packages or {}) do
+    for _i, candidate in ipairs(self.state.packages or {}) do
         if package_id(candidate) == "zen-ui" and candidate.installed then
             return true
         end
@@ -1332,7 +1354,7 @@ function App:prompt_installed_image_target(pkg, on_done)
         return prompt_unsupported_screensaver(self, pkg, on_done)
     end
     local rows = {}
-    for _, target in ipairs({
+    for _i, target in ipairs({
         { kind = "wallpapers", text = _("Set as wallpaper") },
         { kind = "screensavers", text = _("Set as screensaver") },
     }) do
@@ -1356,7 +1378,7 @@ end
 function App:prompt_installed_images(ids, on_done)
     on_done = on_done or function() end
     local groups = { wallpapers = {}, screensavers = {} }
-    for _, id in ipairs(ids or {}) do
+    for _i, id in ipairs(ids or {}) do
         local pkg = Models.find_package(self.state.packages, id)
         local kind = installed_image_prompt_kind(self, pkg)
         if kind then table.insert(groups[kind], pkg) end
@@ -1386,7 +1408,7 @@ function App:prompt_installed_images(ids, on_done)
             return
         end
         local rows = {}
-        for _, pkg in ipairs(candidates) do
+        for _i, pkg in ipairs(candidates) do
             local candidate = pkg
             table.insert(rows, {
                 text = package_title(candidate, candidate.installed_asset or _("Image")),
@@ -1414,11 +1436,11 @@ function App:prompt_installed_icon_packs(operations, on_done)
         return false
     end
     local installed_packs = {}
-    for _, pack in ipairs(IconPacks.scan().packs or {}) do
+    for _i, pack in ipairs(IconPacks.scan().packs or {}) do
         installed_packs[pack.id] = pack
     end
     local packs = {}
-    for _, op in ipairs(operations or {}) do
+    for _i, op in ipairs(operations or {}) do
         local pkg = Models.find_package(self.state.packages, op.id)
         if action_installs_package(op.action) and Models.is_icon_pack_package(pkg) then
             local id = pkg.installed_icon_pack_ids and pkg.installed_icon_pack_ids[op.asset]
@@ -1607,7 +1629,7 @@ function App:queue_result_text(batch)
         return string.format(_("Queue completed: %d succeeded."), succeeded)
     end
     local failures = {}
-    for _, failure in ipairs(batch.failed) do
+    for _i, failure in ipairs(batch.failed) do
         local entry = failure.entry or {}
         local name = entry.name or entry.id or _("Package")
         local detail = failure.detail
@@ -1772,7 +1794,7 @@ function App:prepare_queue_assets(operations, index, on_ready)
     end
 
     local rows = {}
-    for _, asset in ipairs(info.candidates or {}) do
+    for _i, asset in ipairs(info.candidates or {}) do
         local name = asset.asset
         if name and name ~= "" then
             local label = name
@@ -1802,20 +1824,20 @@ end
 
 function App:confirm_queue()
     if self.busy or self.state.queue_running or self:queue_count() == 0 then return end
-    for _, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(self.state.queue) do
         if action_installs_package(entry.action) then
             if NetworkMgr:willRerunWhenConnected(function() self:confirm_queue() end) then return end
             break
         end
     end
     local operations = {}
-    for _, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(self.state.queue) do
         if not entry.self_update and not entry.self_reinstall and entry.action == "uninstall" then table.insert(operations, entry) end
     end
-    for _, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(self.state.queue) do
         if not entry.self_update and not entry.self_reinstall and entry.action ~= "uninstall" then table.insert(operations, entry) end
     end
-    for _, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(self.state.queue) do
         if entry.self_update or entry.self_reinstall then table.insert(operations, entry) end
     end
     self.state.queue_running = true
@@ -1968,15 +1990,31 @@ function App:close_book_before_update()
     App.restore_koreader_exit(self)
     if self.view then UIManager:close(self.view) end
     local file = reader.document.file
-    reader:onClose()
-    reader:showFileManager(file)
+    -- ReaderUI's ZenPM instance quits the app when it closes. This app moves
+    -- to the file manager instead, so tell the launcher to keep it.
+    self.moving_to_file_manager = true
+    local moved, move_err = pcall(function()
+        reader:onClose()
+        reader:showFileManager(file)
+    end)
+    self.moving_to_file_manager = nil
+    if not moved then
+        -- Report it like any other update that could not start, with the app
+        -- back on screen: a raised error would leave it hidden and busy.
+        if self.view then
+            UIManager:show(self.view)
+            App.intercept_koreader_exit(self)
+        end
+        return false, tostring(move_err)
+    end
     self.plugin = require("apps/filemanager/filemanager").instance.zenpm
     if self.view then
         UIManager:show(self.view)
         App.intercept_koreader_exit(self)
     end
 
-    -- Closing ReaderUI also closes its ZenPM instance and stops the backend.
+    -- Closing ReaderUI also closes its ZenPM instance. The backend keeps
+    -- running, so this is normally just a health check.
     local ready, err = self.daemon:ensure(self.client)
     self.backend_ready = ready
     return ready, err
@@ -2502,7 +2540,7 @@ local function package_matches_platforms(pkg, platforms)
         return false
     end
     local required = 0
-    for _, platform in ipairs(pkg.platforms) do
+    for _i, platform in ipairs(pkg.platforms) do
         local normalized = Util.trim(tostring(platform or "")):lower()
         if normalized ~= "" then
             required = required + 1
@@ -2511,7 +2549,7 @@ local function package_matches_platforms(pkg, platforms)
             end
         end
     end
-    for _, platform in ipairs(type(pkg.incompatible_platforms) == "table" and pkg.incompatible_platforms or {}) do
+    for _i, platform in ipairs(type(pkg.incompatible_platforms) == "table" and pkg.incompatible_platforms or {}) do
         local normalized = Util.trim(tostring(platform or "")):lower()
         if normalized ~= "" and platforms[normalized] then
             return false
@@ -2521,7 +2559,7 @@ local function package_matches_platforms(pkg, platforms)
 end
 
 local function merge_compatible_packages(out, seen, packages, platforms)
-    for _, pkg in ipairs(packages or {}) do
+    for _i, pkg in ipairs(packages or {}) do
         local id = tostring(pkg.id or pkg.name or "")
         if id ~= "" and not seen[id] and package_matches_platforms(pkg, platforms) then
             seen[id] = true
@@ -2562,7 +2600,7 @@ function App:load_packages(check_updates, force, timeout)
         self.state.packages = packages
         return true, packages
     end
-    for _, platform in ipairs(capabilities) do
+    for _i, platform in ipairs(capabilities) do
         ok, data = self.client:list_packages(platform, check_updates, self.state.beta_updates, self.state.alpha_updates, timeout)
         if not ok then
             return false, {}, data
@@ -2591,19 +2629,76 @@ function App:has_readerbackdrop()
     local state = self.state.readerbackdrop or {}
     self.state.readerbackdrop = state
     if state.enabled then return true end
-    for _, repo in ipairs(self.state.repos or {}) do
+    -- Installed images outlive the source, so only a configured source counts.
+    local _ok, repos = self:load_repos()
+    for _i, repo in ipairs(repos or {}) do
         if repo.name == Constants.REPO_READERBACKDROP_NAME then
             state.enabled = true
             return true
         end
     end
-    for _, pkg in ipairs(self.state.packages or {}) do
-        if pkg.repo == Constants.REPO_READERBACKDROP_NAME then
-            state.enabled = true
+    return false
+end
+
+function App:has_image_source(category_id)
+    if self:has_readerbackdrop() then return true end
+    local category = Models.category_for_id(category_id)
+    for _i, pkg in ipairs(self.state.packages or {}) do
+        if pkg.repo ~= Constants.REPO_READERBACKDROP_NAME and Models.package_in_category(pkg, category) then
             return true
         end
     end
     return false
+end
+
+function App:open_category(category_id)
+    if Models.image_category_unavailable(category_id) then
+        Modals.info(category_id == "wallpapers" and _("Wallpapers are temporarily unavailable.")
+            or _("Screensavers are temporarily unavailable."))
+        return
+    end
+    if (category_id == "screensavers" or category_id == "wallpapers")
+            and not self:has_image_source(category_id) then
+        self:prompt_image_source(category_id)
+        return
+    end
+    self:show_category_details(category_id)
+end
+
+function App:prompt_image_source(category_id)
+    Modals.actions(category_id == "wallpapers" and _("Add a source to browse wallpapers.")
+            or _("Add a source to browse screensavers."), {
+        {
+            text = _("Add ReaderBackdrop"),
+            callback = function() self:add_readerbackdrop(category_id) end,
+        },
+        {
+            text = _("Add custom repository"),
+            callback = function()
+                self:prompt_add_source(function()
+                    -- A new source lists no packages until the catalog is refreshed.
+                    self:refresh_repos()
+                    if self:has_image_source(category_id) then
+                        self:show_category_details(category_id)
+                    end
+                end)
+            end,
+        },
+    })
+end
+
+function App:add_readerbackdrop(category_id)
+    Modals.status(_("Adding ReaderBackdrop..."))
+    UIManager:forceRePaint()
+    local ok, err = self.client:add_repo(
+        Constants.REPO_READERBACKDROP_NAME, Constants.REPO_READERBACKDROP_URL)
+    Modals.close_status()
+    if not ok then
+        Modals.info(_("Could not add source: ") .. tostring(err))
+        return
+    end
+    self.state.repos = {}
+    self:show_category_details(category_id)
 end
 
 local function readerbackdrop_tag(state)
@@ -2638,7 +2733,7 @@ local function readerbackdrop_packages(packages, state)
     if not ids then return packages end
     local collection = readerbackdrop_collection(state)
     local out = {}
-    for _, pkg in ipairs(packages or {}) do
+    for _i, pkg in ipairs(packages or {}) do
         if ids[pkg.id] or collection == "" and pkg.repo ~= Constants.REPO_READERBACKDROP_NAME then
             table.insert(out, pkg)
         end
@@ -2716,9 +2811,9 @@ function App:show_readerbackdrop_groups(kind, page)
     data = type(data) == "table" and data or {}
     local items = page > 1 and groups.items or { { id = "", name = _("All"), readerbackdrop_group = kind } }
     local seen = {}
-    for _, item in ipairs(items) do seen[item.id] = true end
+    for _i, item in ipairs(items) do seen[item.id] = true end
     local source = kind == "tags" and data.tags or data.collections
-    for _, item in ipairs(type(source) == "table" and source or {}) do
+    for _i, item in ipairs(type(source) == "table" and source or {}) do
         if type(item.name) == "string" and item.name ~= ""
                 and (kind ~= "tags" or Util.trim(item.name):lower() ~= "zen-wallpaper")
                 and (kind == "tags" or type(item.id) == "string" and item.id ~= "") then
@@ -2809,7 +2904,7 @@ function App:load_readerbackdrop_page(page, query)
     state.loaded_sort = sort_by
     if type(data.package_ids) == "table" then
         state.package_ids = page == 1 and {} or state.package_ids or {}
-        for _, id in ipairs(data.package_ids) do state.package_ids[id] = true end
+        for _i, id in ipairs(data.package_ids) do state.package_ids[id] = true end
     else
         state.package_ids = nil
     end
@@ -2908,7 +3003,7 @@ function App:show_search()
     end
     self.state.packages = packages
     local discover_packages = {}
-    for _, pkg in ipairs(packages) do
+    for _i, pkg in ipairs(packages) do
         if not Models.is_image_asset_package(pkg) then
             table.insert(discover_packages, pkg)
         end
@@ -2932,7 +3027,7 @@ function App:show_categories()
     self.state.packages = packages
     local categories = Models.category_cards(packages, self.state.show_kindle_scriptlets)
     if self:has_readerbackdrop() then
-        for _, category in ipairs(categories) do
+        for _i, category in ipairs(categories) do
             if category.id == "screensavers" then
                 category.count_label = tostring(self.state.readerbackdrop.site_total or 2085)
             elseif category.id == "wallpapers" then
@@ -3062,7 +3157,7 @@ function App:show_source_details(name)
         end
     end
     local visible = {}
-    for _, pkg in ipairs(packages) do
+    for _i, pkg in ipairs(packages) do
         if pkg.repo == repo.name then
             table.insert(visible, pkg)
         end
@@ -3113,7 +3208,7 @@ function App:show_package_details(requested_id, from_tab, force_reload, details_
         if type(github_releases) == "table" then
             local latest
             local allow_alpha = self.state.alpha_updates and package_id(pkg) == "zen-ui"
-            for _, release in ipairs(github_releases) do
+            for _i, release in ipairs(github_releases) do
                 local tag = tostring(release.tag_name or "")
                 local alpha = tag:lower():find("-alpha", 1, true) ~= nil
                 if tag ~= "" and ((alpha and allow_alpha)
@@ -3396,7 +3491,7 @@ function App:prompt_installed_category_filter()
             callback = function() self:set_installed_category_filter("") end,
         },
     }
-    for _, category in ipairs(Models.category_cards(
+    for _i, category in ipairs(Models.category_cards(
             self.state.installed_packages, self.state.show_kindle_scriptlets)) do
         local item = category
         table.insert(rows, {
@@ -3521,13 +3616,13 @@ function App:prompt_filter(kind)
     end)
 end
 
-function App:prompt_add_source()
+function App:prompt_add_source(on_added)
     Modals.input(_("Add Source"), "", "https://example.com/repo", _("Add"), function(url)
-        self:add_source(Util.trim(url))
+        self:add_source(Util.trim(url), on_added)
     end)
 end
 
-function App:add_source(url)
+function App:add_source(url, on_added)
     if url == "" then
         Modals.info(_("Please enter a URL."))
         return
@@ -3540,7 +3635,12 @@ function App:add_source(url)
     end
     local ok, data = self.client:add_repo(name, url)
     if ok then
-        self:show_sources()
+        self.state.repos = {}
+        if on_added then
+            on_added()
+        else
+            self:show_sources()
+        end
     else
         Modals.info(_("Could not add source: ") .. tostring(data))
     end
@@ -3576,6 +3676,12 @@ function App:confirm_remove_source(name)
     Modals.confirm(_("Remove source ") .. I18n.dynamic_or(name, _("Source")) .. "?", _("Remove"), function()
         local ok, data = self.client:remove_repo(name)
         if ok then
+            self.state.repos = {}
+            if name == Constants.REPO_READERBACKDROP_NAME then
+                -- The backend drops its loaded images along with the source.
+                self.state.packages = {}
+                self.state.readerbackdrop = new_readerbackdrop_state()
+            end
             self:show_sources()
         else
             Modals.info(_("Could not remove source: ") .. tostring(data))
@@ -3814,7 +3920,7 @@ function App:load_package_releases(pkg, allow_empty)
     local allow_prerelease = self.state.beta_updates
     local allow_alpha = self.state.alpha_updates and package_id(pkg) == "zen-ui"
     local releases = {}
-    for _, release in ipairs(type(data) == "table" and data.releases or {}) do
+    for _i, release in ipairs(type(data) == "table" and data.releases or {}) do
         local alpha = tostring(release.tag_name or ""):lower():find("-alpha", 1, true) ~= nil
         if release.tag_name and ((alpha and allow_alpha)
                 or (not alpha and (not release.prerelease or (allow_prerelease and not allow_alpha)))) then
@@ -3900,7 +4006,7 @@ end
 function App:choose_version_release(pkg, release, action, on_done)
     local assets = type(release.assets) == "table" and release.assets or {}
     local rows = {}
-    for _, asset in ipairs(assets) do
+    for _i, asset in ipairs(assets) do
         if asset.name and asset.name ~= "" then
             table.insert(rows, {
                 text = asset.name,
@@ -3988,7 +4094,7 @@ end
 
 function App:choose_package_asset(pkg, action, candidates, on_done, opts)
     local rows = {}
-    for _, asset in ipairs(candidates) do
+    for _i, asset in ipairs(candidates) do
         local name = asset.asset
         if name and name ~= "" then
             local label = name
@@ -4101,7 +4207,7 @@ function App:package_action_failure_stats(op)
     local needle = "Package " .. tostring(op.id) .. " " .. backend_action_for(op.action) .. " failed: "
     local count = 0
     local detail = nil
-    for _, line in ipairs(Util.split_lines(log_text)) do
+    for _i, line in ipairs(Util.split_lines(log_text)) do
         local pos = line:find(needle, 1, true)
         if pos then
             count = count + 1
@@ -4333,19 +4439,43 @@ function App:poll_package_action(op, attempt)
     end)
 end
 
+-- Names the repositories a refresh response reports as unavailable, each with
+-- the HTTP status its server answered, e.g. "ReaderBackdrop (HTTP 403)".
+local function unavailable_sources(response)
+    local names = {}
+    local failed = type(response) == "table" and response.failed
+    for _i, source in ipairs(type(failed) == "table" and failed or {}) do
+        if type(source) == "table" and source.name then
+            local name = tostring(source.name)
+            if tonumber(source.status) then
+                name = name .. " (HTTP " .. tostring(source.status) .. ")"
+            end
+            names[#names + 1] = name
+        end
+    end
+    return table.concat(names, ", ")
+end
+
 function App:refresh_repos()
     Modals.status(_("Refreshing repositories..."))
-    local ok, err, status_code = self.client:refresh_repos()
+    -- On success the second value is the response; on failure it is the error,
+    -- and the fourth the backend's description of it.
+    local ok, err, status_code, failure = self.client:refresh_repos()
     Modals.close_status()
     if not ok then
-        -- A refresh failure from the local backend can contain the upstream
-        -- HTTP status too; prefer it over the local HTTP 500 response.
-        for code in tostring(err or ""):gmatch("HTTP%s+(%d%d%d)") do
-            status_code = code
-        end
         local message = _("Refresh failed")
-        if status_code then
-            message = message .. " (HTTP " .. tostring(status_code) .. ")"
+        local sources = unavailable_sources(failure)
+        if sources ~= "" then
+            message = message .. "\n" .. _("Could not refresh repositories: ") .. sources
+        else
+            -- A refresh failure from the local backend can contain the upstream
+            -- HTTP status too; prefer it over the local HTTP 500 response.
+            for code in tostring(err or ""):gmatch("HTTP%s+(%d%d%d)") do
+                status_code = code
+            end
+            if status_code then
+                message = message .. " (HTTP " .. tostring(status_code) .. ")"
+            end
         end
         Modals.info_for(message, Constants.PACKAGE_ERROR_NOTICE_SECONDS)
         return
@@ -4353,17 +4483,21 @@ function App:refresh_repos()
 
     self.state.readme_cache = {}
     self.state.release_notes_cache = {}
-    self.state.readerbackdrop = { enabled = false, page = 1, query = "", tag = "", loaded_tag = "", loading = false }
+    self.state.readerbackdrop = new_readerbackdrop_state()
     self.image_files = {}
     Images.invalidate_cache()
     local found, packages = self:load_packages(false, true)
     self:load_repos(true)
     self:reload_current_page()
-    if found then
-        Modals.info_for(string.format(_("Updated: %d packages"), #packages), Constants.PACKAGE_NOTICE_SECONDS)
-    else
-        Modals.info_for(_("Packages updated"), Constants.PACKAGE_NOTICE_SECONDS)
+    local message = found and string.format(_("Updated: %d packages"), #packages) or _("Packages updated")
+    local seconds = Constants.PACKAGE_NOTICE_SECONDS
+    -- An unavailable source does not stop the others from updating: name it.
+    local failed = unavailable_sources(err)
+    if failed ~= "" then
+        message = message .. "\n" .. _("Could not refresh repositories: ") .. failed
+        seconds = Constants.PACKAGE_ERROR_NOTICE_SECONDS
     end
+    Modals.info_for(message, seconds)
 end
 
 function App:scan_installed_plugins()
@@ -4603,15 +4737,19 @@ function App:toggle_kindle_scriptlets()
         end
     end
 
-    local refreshed, refresh_error = self.client:refresh_repos()
+    local refreshed, refresh_error, _code, failure = self.client:refresh_repos()
     self.busy = false
     Modals.close_status()
     if refreshed then
         self.state.readme_cache = {}
         self.image_files = {}
         Images.invalidate_cache()
-    else
-        Modals.info(_("Could not refresh repositories: ") .. tostring(refresh_error))
+    end
+    -- A refresh that succeeds can still have left a source out, KindleForge
+    -- included: its response names the ones that failed.
+    local sources = unavailable_sources(refreshed and refresh_error or failure)
+    if not refreshed or sources ~= "" then
+        Modals.info(_("Could not refresh repositories: ") .. (sources ~= "" and sources or tostring(refresh_error)))
     end
     if self.state.page == "settings" then
         self.settings_requires_reload = true

@@ -71,7 +71,7 @@ func fetchVersionsOnce(client *http.Client, versionsURL string) ([]byte, []Relea
 		return nil, nil, false, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "ZenPackageManager")
+	req.Header.Set("User-Agent", httpdiag.UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, retryableVersionsError(err), fmt.Errorf("versions request: %w", err)

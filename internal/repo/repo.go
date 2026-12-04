@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,10 @@ func (m *Manager) Add(name, url string, priority int, trust string) error {
 	if IsKindleForgeRepo(name, url) && !m.st.AllowsKindleWAF() {
 		return errors.New("KindleForge is only available on compatible Kindle devices")
 	}
+	if IsReaderBackdropRepo(name, url) {
+		// Callers trust this source without a signature, so pin it to the real site.
+		name, url = state.DefaultReaderBackdropRepoName, state.DefaultReaderBackdropRepoURL
+	}
 	repos, err := m.st.ReadRepos()
 	if err != nil {
 		return err
@@ -79,9 +84,48 @@ func (m *Manager) Remove(name string) error {
 	if !found {
 		return fmt.Errorf("repo %q not found", name)
 	}
-	return m.st.WriteRepos(out)
+	if err := m.st.WriteRepos(out); err != nil {
+		return err
+	}
+	if IsReaderBackdropRepo(name, "") {
+		// Loaded pages would otherwise outlive the source until the next refresh.
+		m.catalogMu.Lock()
+		defer m.catalogMu.Unlock()
+		return m.st.PruneReaderBackdropCatalog()
+	}
+	return nil
 }
 
+// SourceFailure names a repository that could not be fetched, and why.
+type SourceFailure struct {
+	Name string
+	Err  error
+}
+
+// RefreshError names the repositories a refresh could not fetch.
+type RefreshError struct {
+	Failed []SourceFailure
+	// Partial is set when other repositories were refreshed. The catalog is then
+	// written, with the cached packages of the failed repositories kept, so
+	// callers should treat the error as a warning. The catalog is not marked
+	// fresh, so the failed repositories are retried.
+	Partial bool
+}
+
+func (e *RefreshError) Error() string {
+	details := make([]string, 0, len(e.Failed))
+	for _, failure := range e.Failed {
+		details = append(details, failure.Name+": "+failure.Err.Error())
+	}
+	summary := "no repositories could be refreshed: "
+	if e.Partial {
+		summary = "catalog refreshed with cached packages for unavailable repositories: "
+	}
+	return summary + strings.Join(details, "; ")
+}
+
+// Refresh fetches every configured repository and writes the merged catalog.
+// A repository that fails does not block the others: see RefreshError.
 func (m *Manager) Refresh() error {
 	repos, err := m.st.ReadRepos()
 	if err != nil {
@@ -96,7 +140,7 @@ func (m *Manager) Refresh() error {
 	}
 	var all []*CatalogEntry
 	failed := make(map[string]bool)
-	var failures []string
+	var failures []SourceFailure
 	refreshed := 0
 	for _, r := range repos {
 		if IsKindleForgeRepo(r.Name, r.URL) && !m.st.AllowsKindleWAF() {
@@ -108,7 +152,7 @@ func (m *Manager) Refresh() error {
 		if err != nil {
 			log.Warnf("Repo %s: %v", r.Name, err)
 			failed[r.Name] = true
-			failures = append(failures, r.Name+": "+err.Error())
+			failures = append(failures, SourceFailure{Name: r.Name, Err: err})
 			continue
 		}
 		log.Infof("Repo %s: %d packages", r.Name, len(entries))
@@ -116,7 +160,7 @@ func (m *Manager) Refresh() error {
 		all = append(all, entries...)
 	}
 	if refreshed == 0 && len(failures) > 0 {
-		return fmt.Errorf("no repositories could be refreshed: %s", strings.Join(failures, "; "))
+		return &RefreshError{Failed: failures}
 	}
 	for _, entry := range previous {
 		if entry != nil && failed[entry.Repo] {
@@ -128,12 +172,29 @@ func (m *Manager) Refresh() error {
 	if latestErr != nil {
 		latest = previous
 	}
+	// Checked under the lock: the source can be added or removed, and a page
+	// loaded, while the fetches above run.
+	_, sourceErr := m.readerBackdropSource()
+	sourceRemoved := errors.Is(sourceErr, errReaderBackdropNotConfigured)
+	if sourceErr != nil && !sourceRemoved {
+		// The source may still be configured: leave the catalog as it is
+		// rather than write it without the source's entries.
+		m.catalogMu.Unlock()
+		return fmt.Errorf("read repositories: %w", sourceErr)
+	}
+	if sourceRemoved {
+		// Remove has pruned the catalog, so what was fetched or kept for the
+		// source must not bring its entries back. Installed images return below.
+		all = slices.DeleteFunc(all, func(entry *CatalogEntry) bool {
+			return IsReaderBackdropRepo(entry.Repo, "")
+		})
+	}
 	present := make(map[string]bool, len(all))
 	for _, entry := range all {
 		present[entry.ID] = true
 	}
 	for _, entry := range latest {
-		if entry != nil && IsReaderBackdropRepo(entry.Repo, "") && !present[entry.ID] {
+		if !sourceRemoved && entry != nil && IsReaderBackdropRepo(entry.Repo, "") && !present[entry.ID] {
 			all = append(all, entry)
 			present[entry.ID] = true
 		}
@@ -158,7 +219,7 @@ func (m *Manager) Refresh() error {
 	m.CacheInstalledUninstallScripts(merged)
 	log.Infof("Catalog refreshed: %d packages total", len(merged))
 	if len(failures) > 0 {
-		return fmt.Errorf("catalog refreshed with cached packages for unavailable repositories: %s", strings.Join(failures, "; "))
+		return &RefreshError{Failed: failures, Partial: true}
 	}
 	if err := m.st.WriteValue(state.CatalogPublishedAtRefreshKey, ""); err != nil {
 		log.Warnf("Could not clear catalog metadata refresh marker: %v", err)
@@ -166,6 +227,10 @@ func (m *Manager) Refresh() error {
 	m.touchRefreshMarker()
 	return nil
 }
+
+// errReaderBackdropNotConfigured tells a source that is not there apart from
+// repositories that could not be read.
+var errReaderBackdropNotConfigured = errors.New("ReaderBackdrop source is not configured")
 
 func (m *Manager) readerBackdropSource() (state.RepoEntry, error) {
 	repositories, err := m.st.ReadRepos()
@@ -177,7 +242,7 @@ func (m *Manager) readerBackdropSource() (state.RepoEntry, error) {
 			return source, nil
 		}
 	}
-	return state.RepoEntry{}, errors.New("ReaderBackdrop source is not configured")
+	return state.RepoEntry{}, errReaderBackdropNotConfigured
 }
 
 // LoadReaderBackdropPage adds one public API page to the local catalog.
@@ -222,7 +287,7 @@ func (m *Manager) ReaderBackdropCollections(page int) ([]ReaderBackdropCollectio
 	if err != nil {
 		return nil, 0, err
 	}
-	return fetchReaderBackdropCollections(source.URL, page)
+	return fetchReaderBackdropCollections(source.URL, m.st.CacheDir, page)
 }
 
 func (m *Manager) ReaderBackdropTags() ([]ReaderBackdropTag, error) {
@@ -230,7 +295,7 @@ func (m *Manager) ReaderBackdropTags() ([]ReaderBackdropTag, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fetchReaderBackdropTags(source.URL)
+	return fetchReaderBackdropTags(source.URL, m.st.CacheDir)
 }
 
 // refreshMarkerPath is a tiny file whose mtime records the last successful
