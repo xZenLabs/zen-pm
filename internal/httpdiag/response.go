@@ -17,6 +17,8 @@ const (
 
 // UserAgent identifies ZenPM on every request the backend sends, so a site can
 // recognise all of its traffic by one value and find the project behind it.
+// The KOReader plugin (zenpm_constants.lua) and the Android companion
+// (ZenPMUpdater.java) send the same value: change them together.
 const UserAgent = "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)"
 
 // StatusError is a non-success HTTP response. It keeps the status code so

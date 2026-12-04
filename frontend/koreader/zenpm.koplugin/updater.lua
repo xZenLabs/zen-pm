@@ -172,7 +172,7 @@ local function request(url, sink, method, token)
     end
     local manages_socket_timeout = ok_socketutil and type(socketutil) == "table"
         and type(socketutil.set_timeout) == "function" and type(socketutil.reset_timeout) == "function"
-    local headers = { ["User-Agent"] = "zenpm.koplugin" }
+    local headers = { ["User-Agent"] = Constants.USER_AGENT }
     if token and url:match("^https://api%.github%.com/") then
         headers["Authorization"] = "Bearer " .. token
     end

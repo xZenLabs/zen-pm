@@ -24,6 +24,8 @@ import java.security.MessageDigest;
 final class ZenPMUpdater {
     private static final String RELEASES_URL = "https://api.github.com/repos/xZenLabs/zen-pm/releases?per_page=100";
     private static final String APK_MIME = "application/vnd.android.package-archive";
+    // The same value the backend sends, so ZenPM is recognisable by one User-Agent.
+    private static final String USER_AGENT = "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)";
 
     private ZenPMUpdater() {}
 
@@ -54,7 +56,7 @@ final class ZenPMUpdater {
 
     private static Release latestRelease(boolean allowPrerelease) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(RELEASES_URL).openConnection();
-        connection.setRequestProperty("User-Agent", "ZenPM-Companion");
+        connection.setRequestProperty("User-Agent", USER_AGENT);
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(30000);
         if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
@@ -91,7 +93,7 @@ final class ZenPMUpdater {
             if (!trustedDownloadURL(url)) throw new IOException("Update download URL is not trusted.");
             connection = (HttpURLConnection) url.openConnection();
             connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("User-Agent", "ZenPM-Companion");
+            connection.setRequestProperty("User-Agent", USER_AGENT);
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(30000);
             int status = connection.getResponseCode();

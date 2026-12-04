@@ -17,6 +17,9 @@ return {
     REPO_KINDLEFORGE_URL = "https://kf.penguins184.xyz",
     REPO_READERBACKDROP_NAME = "ReaderBackdrop",
     REPO_READERBACKDROP_URL = "https://www.readerbackdrop.com",
+    -- Sent on the plugin's own requests; the same value the backend sends
+    -- (httpdiag.UserAgent), so ZenPM is recognisable by one User-Agent.
+    USER_AGENT = "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)",
     -- Wallpapers and Screensavers are grayed out on Categories while this is set.
     IMAGE_CATEGORIES_UNAVAILABLE = true,
 

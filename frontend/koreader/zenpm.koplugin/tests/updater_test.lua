@@ -64,7 +64,7 @@ end
 -- Some KOReader builds expose socketutil without the timeout helpers.
 package.preload["socketutil"] = function() return {} end
 package.preload["gettext"] = function() return function(value) return value end end
-package.preload["zenpm_constants"] = function() return {} end
+package.preload["zenpm_constants"] = function() return { USER_AGENT = "ZenPM test agent" } end
 package.preload["zenpm_util"] = function()
     return {
         path_exists = function() return false end,
@@ -110,6 +110,8 @@ assert(request_count == 2)
 assert(resolver_refreshes == 2)
 assert(requested_url:match("&cache_bust=%d+$"))
 assert(requested_headers.Authorization == "Bearer developer-token")
+-- GitHub sees the same User-Agent as every other ZenPM request.
+assert(requested_headers["User-Agent"] == "ZenPM test agent")
 
 ok, version = Updater:check(daemon, false)
 assert(ok and version == "up_to_date")
