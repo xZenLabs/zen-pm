@@ -109,5 +109,6 @@ return {
         "ReaderBackdrop is no longer added by default, and is removed from existing installs that got it automatically",
         "Wallpapers and Screensavers are temporarily unavailable",
         "Replace Nerd Font glyphs with Material Design icons that ZenOS icon packs can theme",
+        "Bug fixes"
     },
 }
