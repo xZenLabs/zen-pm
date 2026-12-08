@@ -20,8 +20,8 @@ return {
     -- Sent on the plugin's own requests; the same value the backend sends
     -- (httpdiag.UserAgent), so ZenPM is recognisable by one User-Agent.
     USER_AGENT = "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)",
-    -- Wallpapers and Screensavers are grayed out on Categories while this is set.
-    IMAGE_CATEGORIES_UNAVAILABLE = true,
+    -- Set to true to gray out Wallpapers and Screensavers on Categories.
+    IMAGE_CATEGORIES_UNAVAILABLE = false,
 
     FEATURED_IDS = { "zen-reader", "kindle-browser", "zen-mtp" },
     PACKAGE_NOTICE_SECONDS = 3,

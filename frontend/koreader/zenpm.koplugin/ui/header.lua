@@ -43,15 +43,14 @@ function Header.page_title(view)
         return _("Discover") .. " (" .. filtered_count(state.visible_packages, state.discover_packages, state.filters.search) .. ")"
     elseif page == "categories" then
         return _("Categories") .. " (" .. filtered_count(state.visible_categories, state.categories, state.filters.categories) .. ")"
-    elseif page == "readerbackdrop_groups" then
-        return state.readerbackdrop.groups.kind == "tags" and _("Tags") or _("Collections")
+    elseif page == "readerbackdrop_tags" then
+        return _("Tags")
     elseif page == "category_details" then
         local category = state.current_category or {}
         local readerbackdrop = state.readerbackdrop or {}
         if (category.id == "screensavers" or category.id == "wallpapers")
                 and readerbackdrop.enabled then
-            local selection = readerbackdrop.collection_name
-                or category.id == "screensavers" and readerbackdrop.tag ~= "" and readerbackdrop.tag
+            local selection = category.id == "screensavers" and readerbackdrop.tag ~= "" and readerbackdrop.tag
             return I18n.dynamic_or(category.label, _("Category"))
                 .. (selection and ": " .. selection or "") .. " ("
                 .. tostring(readerbackdrop.total or (category.id == "wallpapers" and 10 or 2085)) .. ")"
@@ -241,7 +240,7 @@ end
 local function page_back_callback(view, page)
     if page == "installed" and view.app.state.installed_folder then
         return function() view.app:close_installed_folder() end
-    elseif page == "category_details" or page == "readerbackdrop_groups" then
+    elseif page == "category_details" or page == "readerbackdrop_tags" then
         return function() view.app:go_back() end
     elseif page == "source_details" then
         return function() view.app:show_sources() end
@@ -373,12 +372,11 @@ function Header.draw(view, bb, x, y, w)
         search = "search",
         category_details = "category",
         source_details = "source",
-        readerbackdrop_groups = "readerbackdrop",
+        readerbackdrop_tags = "readerbackdrop",
     })[page]
     local sort_kind = ({
         search = "search",
         category_details = "category",
-        readerbackdrop_groups = "readerbackdrop",
         installed = view.app.state.installed_folder and "installed_images" or "installed",
         sources = "sources",
         source_details = "source",
@@ -413,21 +411,12 @@ function Header.draw(view, bb, x, y, w)
     if page == "category_details" and view.app.state.current_category
             and view.app.state.current_category.id == "screensavers"
             and (view.app.state.readerbackdrop or {}).enabled then
-        local label = _("Collections")
-        right_x = right_x - title_button_width(label) - gap
-        draw_title_button(view, bb, right_x, button_y, label, function()
-            view.app:show_readerbackdrop_groups("collections")
-        end, "readerbackdrop-collections", true)
-    end
-    if page == "category_details" and view.app.state.current_category
-            and view.app.state.current_category.id == "screensavers"
-            and (view.app.state.readerbackdrop or {}).enabled then
         local label = _("Tags")
         local button_w = title_button_width(label)
         right_x = right_x - button_w - gap
         draw_title_button(view, bb, right_x, button_y, label, function()
-            view.app:show_readerbackdrop_groups("tags")
-        end, "readerbackdrop-categories", true)
+            view.app:show_readerbackdrop_tags()
+        end, "readerbackdrop-tags", true)
     end
     if page == "queue" then
         local button_h = Theme.scale(42)

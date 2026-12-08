@@ -111,4 +111,7 @@ return {
         "Replace Nerd Font glyphs with Material Design icons that ZenOS icon packs can theme",
         "Bug fixes"
     },
+    ["1.7.5"] = {
+        "Update wallpapers/screensavers api"
+    },
 }

@@ -199,13 +199,12 @@ source. User-added repositories are refreshed from their URL and assigned
 trust automatically.
 
 ReaderBackdrop is an opt-in source: it is not added on new installs, and updates
-remove the copy that older versions added automatically. **Wallpapers** and
-**Screensavers** are temporarily unavailable in the KOReader plugin; their
-Categories entries are grayed out. When they return, opening either without an
-image source offers to add ReaderBackdrop or a custom repository, and
-ReaderBackdrop can be removed again from **Sources**. Scroll past the bottom to load another page; searching within Wallpapers or
+remove the copy that older versions added automatically. Opening **Wallpapers**
+or **Screensavers** without an image source offers to add ReaderBackdrop or a
+custom repository, and ReaderBackdrop can be removed again from **Sources**.
+Scroll past the bottom to load another page; searching within Wallpapers or
 Screensavers also searches ReaderBackdrop. Wallpapers use its `zen-wallpaper`
-tag, and **Categories** filters Screensavers by ReaderBackdrop's popular tags.
+tag, and **Tags** lists and searches ReaderBackdrop's tags to filter Screensavers.
 
 ### Updates and removal
 

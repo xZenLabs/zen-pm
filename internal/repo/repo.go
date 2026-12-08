@@ -245,14 +245,14 @@ func (m *Manager) readerBackdropSource() (state.RepoEntry, error) {
 	return state.RepoEntry{}, errReaderBackdropNotConfigured
 }
 
-// LoadReaderBackdropPage adds one public API page to the local catalog.
-func (m *Manager) LoadReaderBackdropPage(page int, search, tag, sortBy, collection string) (int, int, []string, error) {
+// LoadReaderBackdropPage adds one Open API page to the local catalog.
+func (m *Manager) LoadReaderBackdropPage(page int, search, tag, sortBy string) (int, int, []string, error) {
 	source, err := m.readerBackdropSource()
 	if err != nil {
 		return 0, 0, nil, err
 	}
 	entries, totalPages, total, err := fetchReaderBackdropPage(
-		source.Name, source.URL, source.Priority, m.st.CacheDir, page, search, tag, sortBy, collection)
+		source.Name, source.URL, source.Priority, m.st.CacheDir, page, search, tag, sortBy)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -282,20 +282,12 @@ func (m *Manager) LoadReaderBackdropPage(page int, search, tag, sortBy, collecti
 	return totalPages, total, ids, nil
 }
 
-func (m *Manager) ReaderBackdropCollections(page int) ([]ReaderBackdropCollection, int, error) {
+func (m *Manager) ReaderBackdropTags(page int, search string) ([]ReaderBackdropTag, int, error) {
 	source, err := m.readerBackdropSource()
 	if err != nil {
 		return nil, 0, err
 	}
-	return fetchReaderBackdropCollections(source.URL, m.st.CacheDir, page)
-}
-
-func (m *Manager) ReaderBackdropTags() ([]ReaderBackdropTag, error) {
-	source, err := m.readerBackdropSource()
-	if err != nil {
-		return nil, err
-	}
-	return fetchReaderBackdropTags(source.URL, m.st.CacheDir)
+	return fetchReaderBackdropTags(source.URL, m.st.CacheDir, page, search)
 }
 
 // refreshMarkerPath is a tiny file whose mtime records the last successful

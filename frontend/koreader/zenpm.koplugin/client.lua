@@ -314,23 +314,20 @@ local function backend_error(ok, data, code, headers, body)
     return ok, data, code, headers
 end
 
-function Client:load_readerbackdrop(page, search, tag, sort_by, collection)
+function Client:load_readerbackdrop(page, search, tag, sort_by)
     return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=1", {
         page = page,
         search = search or "",
         tag = tag or "",
         sort_by = sort_by or "downloads",
-        collection = collection or "",
     }, REPO_REFRESH_TIMEOUT))
 end
 
-function Client:readerbackdrop_categories()
-    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=categories", nil, REPO_REFRESH_TIMEOUT))
-end
-
-function Client:readerbackdrop_collections(page)
-    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=collections&page=" .. tostring(page or 1),
-        nil, REPO_REFRESH_TIMEOUT))
+function Client:readerbackdrop_tags(page, search)
+    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=tags", {
+        page = page or 1,
+        search = search or "",
+    }, REPO_REFRESH_TIMEOUT))
 end
 
 function Client:scan_installed_plugins()

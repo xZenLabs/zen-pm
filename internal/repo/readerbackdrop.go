@@ -225,7 +225,35 @@ func (m *Manager) FetchPackageFile(entry *CatalogEntry, rawURL string, file *os.
 	if entry == nil || !IsReaderBackdropRepo(entry.Repo, "") {
 		return FetchToFile(rawURL, file)
 	}
-	return m.GuardReaderBackdrop(func() error { return FetchToFile(rawURL, file) })
+	imageURL, err := m.readerBackdropImageURL(rawURL)
+	if err != nil {
+		return err
+	}
+	// The address comes from the API: it must not name a file on the device.
+	if !strings.HasPrefix(imageURL, "https://") && !strings.HasPrefix(imageURL, "http://") {
+		return fmt.Errorf("invalid ReaderBackdrop image URL %q", imageURL)
+	}
+	return m.GuardReaderBackdrop(func() error { return FetchToFile(imageURL, file) })
+}
+
+// readerBackdropImageURL returns where to download an image. Catalog entries
+// saved before the Open API name a website endpoint, <site>/api/images/<id>/download,
+// that is closed to apps: the API is asked for the address of those.
+func (m *Manager) readerBackdropImageURL(rawURL string) (string, error) {
+	site, rest, _ := strings.Cut(rawURL, "/api/images/")
+	id, legacy := strings.CutSuffix(rest, "/download")
+	if !legacy {
+		return rawURL, nil
+	}
+	data, err := readerBackdropGet(m.st.CacheDir, joinURL(site, readerBackdropAPIPath+"images/"+id), "", decodesAs[readerBackdropImage])
+	if err != nil {
+		return "", err
+	}
+	var image readerBackdropImage
+	if err := json.Unmarshal(data, &image); err != nil {
+		return "", fmt.Errorf("parse ReaderBackdrop image %s: %w", id, err)
+	}
+	return strings.TrimSpace(image.ImageURL), nil
 }
 
 // readerBackdropRequest asks once: a failing site is not asked again at once.
