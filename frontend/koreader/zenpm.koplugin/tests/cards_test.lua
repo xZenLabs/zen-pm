@@ -690,7 +690,7 @@ for _i, case in ipairs({
     { page = "about_settings", title = "About" },
     { page = "installed", title = "Wallpapers", state = { installed_folder = "wallpapers" }, callback = "close_installed_folder" },
     { page = "category_details", title = "Category", callback = "go_back" },
-    { page = "readerbackdrop_tags", title = "Tags", callback = "go_back" },
+    { page = "readerbackdrop_groups", title = "Tags", state = { readerbackdrop = { groups = { kind = "tags" } } }, callback = "go_back" },
     { page = "source_details", title = "Source", callback = "show_sources" },
     { page = "package_details", title = "Package", state = { current_package = { name = string.rep("W", 60) } }, callback = "go_back_from_details" },
     { page = "queue", title = "Queue", callback = "close_queue" },
@@ -811,55 +811,86 @@ hit_callbacks.back()
 focus_boxes.back.callback()
 assert(folder_closed == 2)
 
+local opened_collections = 0
 local opened_tags = 0
 local image_browser_view = { app = {
     state = { page = "category_details", current_category = { id = "screensavers", label = "Screensavers" },
-        readerbackdrop = { enabled = true, tag = "quote", total = 30 }, filters = { category = "" } },
-    show_readerbackdrop_tags = function() opened_tags = opened_tags + 1 end,
+        readerbackdrop = { enabled = true, collection_name = "Library", total = 30 }, filters = { category = "" } },
+    show_readerbackdrop_groups = function(_i, kind)
+        if kind == "collections" then opened_collections = opened_collections + 1
+        else opened_tags = opened_tags + 1 end
+    end,
 } }
 Header.draw(image_browser_view, {}, 0, 0, 600)
+assert(Header.page_title(image_browser_view) == "Screensavers: Library (30)")
+hit_callbacks["readerbackdrop-collections"]()
+hit_callbacks["readerbackdrop-categories"]()
+assert(opened_collections == 1 and opened_tags == 1)
+local tags_box = hit_boxes["readerbackdrop-categories"]
+local collections_box = hit_boxes["readerbackdrop-collections"]
+assert(tags_box.x + tags_box.w <= collections_box.x
+    and hit_boxes["sort:category"].x + hit_boxes["sort:category"].w <= tags_box.x
+    and collections_box.x + collections_box.w <= hit_boxes["search:category"].x)
+image_browser_view.app.state.readerbackdrop.collection_name = nil
+image_browser_view.app.state.readerbackdrop.tag = "quote"
 assert(Header.page_title(image_browser_view) == "Screensavers: quote (30)")
-hit_callbacks["readerbackdrop-tags"]()
-assert(opened_tags == 1)
-local tags_box = hit_boxes["readerbackdrop-tags"]
-assert(hit_boxes["sort:category"].x + hit_boxes["sort:category"].w <= tags_box.x
-    and tags_box.x + tags_box.w <= hit_boxes["search:category"].x)
 image_browser_view.app.state.current_category.id = "wallpapers"
 hit_callbacks, hit_boxes, focus_boxes = {}, {}, {}
 Header.draw(image_browser_view, {}, 0, 0, 600)
-assert(not hit_callbacks["readerbackdrop-tags"] and not focus_boxes["readerbackdrop-tags"])
+assert(not hit_callbacks["readerbackdrop-collections"] and not focus_boxes["readerbackdrop-collections"])
+assert(not hit_callbacks["readerbackdrop-categories"])
 assert(hit_callbacks["sort:category"] and hit_callbacks["search:category"])
 image_browser_view.app.state.current_category.id = "screensavers"
 image_browser_view.app.state.readerbackdrop.enabled = false
 hit_callbacks, hit_boxes, focus_boxes = {}, {}, {}
 Header.draw(image_browser_view, {}, 0, 0, 600)
-assert(not hit_callbacks["readerbackdrop-tags"], "tags come from ReaderBackdrop")
+assert(not hit_callbacks["readerbackdrop-collections"] and not hit_callbacks["readerbackdrop-categories"],
+    "collections and tags come from ReaderBackdrop")
 assert(hit_callbacks["sort:category"] and hit_callbacks["search:category"])
 
 local selected_group
 local group_list_view = { app = {
-    state = { page = "readerbackdrop_tags", readerbackdrop = {}, filters = { readerbackdrop = "" } },
+    state = { page = "readerbackdrop_groups", readerbackdrop = { groups = { kind = "tags" } }, filters = { readerbackdrop = "" } },
     set_readerbackdrop_category = function(_i, tag) selected_group = tag end,
+    set_readerbackdrop_collection = function(_i, collection) selected_group = collection and collection.id or "all" end,
     load_more_readerbackdrop = function() selected_group = "more" end,
+    prompt_sort = function(_i, kind) selected_group = "sort:" .. kind end,
     go_back = function() selected_group = "back" end,
 } }
 painted_text = {}
 Pages.packages_page(group_list_view, {}, 0, 0, 600, 800, 0, "", "readerbackdrop", {
-    { id = "", name = "All", readerbackdrop_tag = true },
-    { id = "quote", name = "quote", readerbackdrop_tag = true },
+    { id = "", name = "All", readerbackdrop_group = "tags" },
+    { id = "quote", name = "quote", count = 12, readerbackdrop_group = "tags" },
+    { id = "library", name = "Library", count = 30, readerbackdrop_group = "collections" },
     { name = "Load more tags", readerbackdrop_load_more = true },
 }, {}, "")
-hit_callbacks["readerbackdrop-tag:quote"]()
+assert(table.concat(painted_text, "\n"):find("12 images", 1, true))
+hit_callbacks["readerbackdrop-group:quote"]()
 assert(selected_group == "quote")
-hit_callbacks["readerbackdrop-tag:"]()
+hit_callbacks["readerbackdrop-group:"]()
 assert(selected_group == "")
+hit_callbacks["readerbackdrop-group:library"]()
+assert(selected_group == "library")
 assert(table.concat(painted_text, "\n"):find("Load more tags", 1, true))
 hit_callbacks["readerbackdrop-load-more"]()
 assert(selected_group == "more")
 hit_callbacks = {}
 Header.draw(group_list_view, {}, 0, 0, 600)
-assert(Header.page_title(group_list_view) == "Tags" and hit_callbacks["search:readerbackdrop"])
-assert(not hit_callbacks["sort:readerbackdrop"], "the API only lists tags alphabetically")
+assert(Header.page_title(group_list_view) == "Tags" and hit_callbacks["search:readerbackdrop"]
+    and hit_callbacks["sort:readerbackdrop"])
+hit_callbacks["sort:readerbackdrop"]()
+assert(selected_group == "sort:readerbackdrop")
+group_list_view.app.state.readerbackdrop.groups.kind = "collections"
+painted_text = {}
+Pages.packages_page(group_list_view, {}, 0, 0, 600, 800, 0, "", "readerbackdrop", {}, {}, "missing")
+assert(painted_text[1] == "No collections match the filter.")
+hit_callbacks = {}
+Header.draw(group_list_view, {}, 0, 0, 600)
+assert(Header.page_title(group_list_view) == "Collections" and hit_callbacks["search:readerbackdrop"])
+assert(hit_callbacks["sort:readerbackdrop_collections"] and not hit_callbacks["sort:readerbackdrop"])
+hit_callbacks["sort:readerbackdrop_collections"]()
+assert(selected_group == "sort:readerbackdrop_collections")
+group_list_view.app.state.readerbackdrop.groups.kind = "tags"
 hit_callbacks.back()
 assert(selected_group == "back")
 painted_text = {}

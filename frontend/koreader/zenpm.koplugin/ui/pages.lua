@@ -211,7 +211,8 @@ function Pages.packages_page(view, bb, x, y, w, h, scroll, title, kind, visible,
         elseif kind == "category" then
             msg = query and query ~= "" and _("No packages match the filter.") or _("No packages found for this category.")
         elseif kind == "readerbackdrop" then
-            msg = _("No tags match the filter.")
+            msg = view.app.state.readerbackdrop.groups.kind == "tags" and _("No tags match the filter.")
+                or _("No collections match the filter.")
         elseif query and query ~= "" then
             msg = _("No packages match the filter.")
         end
@@ -221,14 +222,20 @@ function Pages.packages_page(view, bb, x, y, w, h, scroll, title, kind, visible,
     end
     return Scroll.scrolled_list(view, bb, rows, x, list_y, w, list_h, scroll, card_h, m.card_gap, function(pkg, row_y, scrollable, index, count)
         local gutter = scrollable and Theme.scale(14) or 0
-        if pkg.readerbackdrop_tag then
-            local callback = function() view.app:set_readerbackdrop_category(pkg.id) end
-            local id = "readerbackdrop-tag:" .. tostring(pkg.id)
+        if pkg.readerbackdrop_group then
+            local callback = function()
+                if pkg.readerbackdrop_group == "tags" then
+                    view.app:set_readerbackdrop_category(pkg.id)
+                else
+                    view.app:set_readerbackdrop_collection(pkg.id ~= "" and pkg or nil)
+                end
+            end
+            local id = "readerbackdrop-group:" .. tostring(pkg.id)
             Cards.compact(view, bb, x + pad, row_y, w - pad * 2 - gutter, {
                 height = card_h,
                 icon = Images.asset("packages.svg"),
                 title = pkg.name,
-                subtitle = "",
+                subtitle = tonumber(pkg.count) and tostring(pkg.count) .. " " .. _("images") or "",
                 right_icon = Images.asset("chevron.right.svg"),
                 callback = callback,
                 hit_id = id,

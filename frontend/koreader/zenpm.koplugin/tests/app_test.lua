@@ -3009,34 +3009,48 @@ assert(App.load_more_readerbackdrop(readerbackdrop_app))
 assert(readerbackdrop_requests[5].page == 1 and readerbackdrop_requests[5].sort_by == "oldest")
 
 do (function()
-    -- Tags are paged and searched by the backend, in the order it lists them.
+    -- Tags and collections are paged and searched by the backend, in its order.
     local packages = {
         { id = "old", name = "Old", category = "screensavers", repo = "ReaderBackdrop", tags = { "quote" }, published_at = "2026-09-01T00:00:00Z" },
         { id = "new", name = "New", category = "screensavers", repo = "ReaderBackdrop", tags = { "quote" }, published_at = "2026-10-01T00:00:00Z" },
         { id = "unrelated", name = "Unrelated", category = "screensavers", repo = "ReaderBackdrop" },
         { id = "wallpaper", name = "Wallpaper", category = "wallpapers", repo = "ReaderBackdrop" },
     }
-    local tag_requests, image_requests = {}, {}
+    local tag_requests, collection_requests, image_requests = {}, {}, {}
     local browser = App:new({})
+    assert(browser.state.sorts.readerbackdrop == "count")
     browser.ensure_backend = function() return true end
     browser.set_loading = function() end
     browser.clear_status = function() end
     browser.refresh = function() end
     browser.load_packages = function() return true, packages end
-    local function fetch_tags(_i, page, query)
-        table.insert(tag_requests, { page = page, query = query })
-        if query == "quo" then return true, { tags = { { name = "quote" } }, page = 1, total_pages = 1 } end
+    local function fetch_tags(_i, page, query, sort_by)
+        table.insert(tag_requests, { page = page, query = query, sort_by = sort_by })
+        if query == "quo" then return true, { tags = { { name = "quote", imageCount = 12 } }, page = 1, total_pages = 1 } end
         if page == 1 then
-            return true, { tags = { { name = "black and white" }, { name = "quote" } }, page = 1, total_pages = 2 }
+            return true, { tags = { { name = "black and white", imageCount = 40 }, { name = "quote", imageCount = 12 } },
+                page = 1, total_pages = 2 }
         end
-        return true, { tags = { { name = "quote" }, { name = "Zen-Wallpaper" }, { name = "zebra" } }, page = 2, total_pages = 2 }
+        return true, { tags = { { name = "quote" }, { name = "Zen-Wallpaper", imageCount = 10 }, { name = "zebra", imageCount = 2 } },
+            page = 2, total_pages = 2 }
     end
     browser.client = {
         readerbackdrop_tags = fetch_tags,
-        load_readerbackdrop = function(_i, page, query, tag, sort_by)
-            table.insert(image_requests, { page = page, query = query, tag = tag, sort_by = sort_by })
+        readerbackdrop_collections = function(_i, page, query, sort_by)
+            table.insert(collection_requests, { page = page, query = query, sort_by = sort_by })
+            if query ~= "" then return true, { collections = {}, page = 1, total_pages = 0 } end
+            return true, { collections = { { id = "library", name = "Library", imageCount = 3 }, { id = "", name = "Broken" } },
+                page = 1, total_pages = 1 }
+        end,
+        load_readerbackdrop = function(_i, page, query, tag, sort_by, collection)
+            table.insert(image_requests, { page = page, query = query, tag = tag, sort_by = sort_by, collection = collection })
             if tag == "zen-wallpaper" then
+                assert(collection == "")
                 return true, { page = 1, total = 1, total_pages = 1, package_ids = { "wallpaper" } }
+            end
+            if collection == "library" then
+                return true, { page = page, total = 3, total_pages = 2,
+                    package_ids = page == 1 and { "old" } or { "new", "wallpaper" } }
             end
             return true, { page = page, total = 3, total_pages = 2,
                 package_ids = page == 1 and { "old" } or { "new", "wallpaper" } }
@@ -3052,14 +3066,16 @@ do (function()
         return table.concat(out, ",")
     end
 
-    assert(browser:show_readerbackdrop_tags())
-    assert(state.page == "readerbackdrop_tags" and browser:scroll_key() == "readerbackdrop:tags")
-    assert(names() == "All,black and white,quote,Load more tags")
+    -- Tags: the most used first, with their counts.
+    assert(browser:show_readerbackdrop_groups("tags"))
+    assert(state.page == "readerbackdrop_groups" and browser:scroll_key() == "readerbackdrop:tags")
+    assert(names() == "All,black and white,quote,Load more tags" and tag_requests[1].sort_by == "popular")
+    assert(state.visible_packages[2].count == 40 and state.visible_packages[2].readerbackdrop_group == "tags")
     state.scroll[browser:scroll_key()] = 400
     browser.client.readerbackdrop_tags = function() return false, "offline" end
     assert(not browser:load_more_readerbackdrop() and modal_message == "Could not load tags: offline")
     browser:set_filter("readerbackdrop", "quo")
-    assert(state.filters.readerbackdrop == "" and state.readerbackdrop.tag_list.page == 1)
+    assert(state.filters.readerbackdrop == "" and state.readerbackdrop.groups.page == 1)
     browser.client.readerbackdrop_tags = fetch_tags
     assert(browser:load_more_readerbackdrop())
     assert(names() == "All,black and white,quote,zebra" and state.scroll[browser:scroll_key()] == 400)
@@ -3067,28 +3083,83 @@ do (function()
     browser:reload_current_page()
     assert(names() == "All,black and white,quote,zebra" and #tag_requests == 2)
 
+    browser:prompt_sort("readerbackdrop")
+    assert(modal_title == "Sort tags" and #modal_rows == 2 and modal_rows[1].text == "Most images"
+        and modal_rows[1].checked_func())
+    modal_rows[2].callback()
+    assert(tag_requests[3].page == 1 and tag_requests[3].sort_by == "name" and state.sorts.readerbackdrop == "name_asc")
+    assert(App:new({}).state.sorts.readerbackdrop == "name_asc")
+    settings.sorts.readerbackdrop = "name_desc"
+    assert(App:new({}).state.sorts.readerbackdrop == "name_asc")
+    settings.sorts.readerbackdrop = "stars"
+    assert(App:new({}).state.sorts.readerbackdrop == "count")
+
     browser:prompt_filter("readerbackdrop")
     assert(modal_title == "Search tags")
     browser:set_filter("readerbackdrop", "quo")
-    assert(names() == "quote" and tag_requests[3].page == 1 and tag_requests[3].query == "quo")
+    assert(names() == "quote" and tag_requests[4].page == 1 and tag_requests[4].query == "quo")
 
     browser:set_readerbackdrop_category("quote")
     assert(state.page == "category_details" and names() == "Old")
-    assert(image_requests[1].page == 1 and image_requests[1].tag == "quote")
+    assert(image_requests[1].page == 1 and image_requests[1].tag == "quote" and image_requests[1].collection == "")
     browser:set_sort("category", "published_at_desc")
     assert(browser:load_more_readerbackdrop())
     assert(image_requests[3].page == 2 and image_requests[3].tag == "quote" and image_requests[3].sort_by == "createdAt")
     assert(names() == "New,Old" and not browser:load_more_readerbackdrop())
     browser:go_back()
-    assert(state.page == "readerbackdrop_tags" and names() == "quote")
+    assert(state.page == "readerbackdrop_groups" and names() == "quote")
     browser:go_back()
     assert(state.page == "category_details" and state.readerbackdrop.tag == "")
 
+    -- Collections: searched by the backend, without a sort of their own.
+    local before = #image_requests
+    assert(browser:show_readerbackdrop_groups("collections"))
+    assert(browser:scroll_key() == "readerbackdrop:collections" and names() == "All,Library")
+    assert(state.visible_packages[2].count == 3 and collection_requests[1].page == 1
+        and collection_requests[1].sort_by == "likes")
+    browser:prompt_sort("readerbackdrop_collections")
+    assert(modal_title == "Sort collections" and #modal_rows == 3 and modal_rows[1].text == "Most liked"
+        and modal_rows[1].checked_func() and modal_rows[2].text == "Most followed" and modal_rows[3].text == "Newest")
+    modal_rows[2].callback()
+    assert(collection_requests[2].page == 1 and collection_requests[2].sort_by == "follows"
+        and state.page == "readerbackdrop_groups" and names() == "All,Library")
+    assert(App:new({}).state.sorts.readerbackdrop_collections == "follows")
+    settings.sorts.readerbackdrop_collections = "name_asc"
+    assert(App:new({}).state.sorts.readerbackdrop_collections == "likes")
+    browser:set_sort("readerbackdrop_collections", "likes")
+    browser:prompt_filter("readerbackdrop")
+    assert(modal_title == "Search collections")
+    browser:set_filter("readerbackdrop", "none")
+    assert(names() == "" and collection_requests[4].query == "none" and collection_requests[4].sort_by == "likes")
+    browser:set_filter("readerbackdrop", "")
+    browser:set_readerbackdrop_collection(state.visible_packages[2])
+    assert(state.page == "category_details" and state.readerbackdrop.collection == "library"
+        and state.readerbackdrop.collection_name == "Library" and state.readerbackdrop.tag == "")
+    local request = image_requests[before + 1]
+    assert(request.collection == "library" and request.sort_by == "downloads" and request.tag == "")
+    assert(names() == "Old")
+    -- The API cannot search or sort a collection's images: the loaded ones are.
+    assert(browser:load_more_readerbackdrop())
+    assert(image_requests[before + 2].page == 2 and image_requests[before + 2].collection == "library")
+    assert(names() == "New,Old")
+    browser:set_filter("category", "New")
+    assert(#image_requests == before + 2 and names() == "New")
+    browser:set_filter("category", "")
+    assert(not browser:load_more_readerbackdrop())
+    browser:go_back()
+    assert(state.page == "readerbackdrop_groups" and names() == "All,Library")
+    browser:go_back()
+    assert(state.page == "category_details" and state.readerbackdrop.collection == ""
+        and image_requests[#image_requests].collection == "")
+
+    state.readerbackdrop.collection, state.readerbackdrop.collection_name = "library", "Library"
     browser:show_category_details("wallpapers")
+    assert(state.readerbackdrop.collection == "" and state.readerbackdrop.collection_name == nil)
     assert(names() == "Wallpaper" and not browser:load_more_readerbackdrop())
 
     -- A catalog refresh drops the loaded tags while their page is open.
-    state.page = "readerbackdrop_tags"
+    state.page = "readerbackdrop_groups"
+    state.current_category = { id = "screensavers" }
     state.readerbackdrop = { enabled = true, page = 1, query = "", tag = "", loaded_tag = "", loading = false }
     browser:reload_current_page()
     assert(state.page == "category_details" and state.current_category.id == "screensavers")

@@ -314,19 +314,31 @@ local function backend_error(ok, data, code, headers, body)
     return ok, data, code, headers
 end
 
-function Client:load_readerbackdrop(page, search, tag, sort_by)
+function Client:load_readerbackdrop(page, search, tag, sort_by, collection)
     return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=1", {
         page = page,
         search = search or "",
         tag = tag or "",
         sort_by = sort_by or "downloads",
+        collection = collection or "",
     }, REPO_REFRESH_TIMEOUT))
 end
 
-function Client:readerbackdrop_tags(page, search)
+-- sort_by is "popular" (the most used first) or "name".
+function Client:readerbackdrop_tags(page, search, sort_by)
     return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=tags", {
         page = page or 1,
         search = search or "",
+        sort_by = sort_by or "popular",
+    }, REPO_REFRESH_TIMEOUT))
+end
+
+-- sort_by is "likes", "follows" or "newest".
+function Client:readerbackdrop_collections(page, search, sort_by)
+    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=collections", {
+        page = page or 1,
+        search = search or "",
+        sort_by = sort_by or "likes",
     }, REPO_REFRESH_TIMEOUT))
 end
 

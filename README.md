@@ -204,7 +204,9 @@ or **Screensavers** without an image source offers to add ReaderBackdrop or a
 custom repository, and ReaderBackdrop can be removed again from **Sources**.
 Scroll past the bottom to load another page; searching within Wallpapers or
 Screensavers also searches ReaderBackdrop. Wallpapers use its `zen-wallpaper`
-tag, and **Tags** lists and searches ReaderBackdrop's tags to filter Screensavers.
+tag. In Screensavers, **Tags** lists ReaderBackdrop's tags, most used first or
+by name, and **Collections** opens its collections, most liked first, most
+followed first or newest first; both can be searched.
 
 ### Updates and removal
 

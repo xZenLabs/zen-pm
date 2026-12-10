@@ -25,6 +25,9 @@ import (
 	"sync"
 	"time"
 
+	// ReaderBackdrop serves its thumbnails as WebP.
+	_ "golang.org/x/image/webp"
+
 	"github.com/xZenLabs/zen-pm/internal/cabundle"
 	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 )

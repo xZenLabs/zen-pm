@@ -49,7 +49,7 @@ func TestReaderBackdropResponsesAreCachedAndRevalidated(t *testing.T) {
 	cacheDir := t.TempDir()
 	load := func(page int) string {
 		t.Helper()
-		entries, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, page, "", "", "")
+		entries, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, page, "", "", "", "")
 		if err != nil || len(entries) != 1 {
 			t.Fatalf("page %d: entries=%v err=%v", page, entries, err)
 		}
@@ -95,7 +95,7 @@ func TestReaderBackdropHonoursRetryAfter(t *testing.T) {
 	defer srv.Close()
 	cacheDir := t.TempDir()
 	load := func(page int) ([]*CatalogEntry, error) {
-		entries, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, page, "", "", "")
+		entries, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, page, "", "", "", "")
 		return entries, err
 	}
 	if _, err := load(1); err != nil {
@@ -125,8 +125,8 @@ func TestReaderBackdropHonoursRetryAfter(t *testing.T) {
 	if _, err := load(3); !errors.As(err, &rateLimited) || requests.Load() != 2 {
 		t.Fatalf("requests during the wait = %d, error = %v; want 2 and a rate limit", requests.Load(), err)
 	}
-	// The tags share the limit.
-	if _, _, err := fetchReaderBackdropTags(srv.URL, cacheDir, 1, ""); !errors.As(err, &rateLimited) || requests.Load() != 2 {
+	// The tags and collections share the limit.
+	if _, _, err := fetchReaderBackdropTags(srv.URL, cacheDir, 1, "", "popular"); !errors.As(err, &rateLimited) || requests.Load() != 2 {
 		t.Fatalf("tags during the wait: %d requests, error = %v", requests.Load(), err)
 	}
 
@@ -332,10 +332,10 @@ func TestReaderBackdropDoesNotCacheInvalidResponses(t *testing.T) {
 	}))
 	defer srv.Close()
 	cacheDir := t.TempDir()
-	if _, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", ""); err == nil {
+	if _, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "", ""); err == nil {
 		t.Fatal("an HTML page parsed as a ReaderBackdrop response")
 	}
-	entries, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "")
+	entries, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "", "")
 	if err != nil || len(entries) != 1 || entries[0].ID != "readerbackdrop-real" {
 		t.Fatalf("after an invalid response: entries=%v err=%v", entries, err)
 	}
@@ -353,6 +353,8 @@ func TestReaderBackdropDoesNotCacheResponsesItsEndpointRejects(t *testing.T) {
 			fmt.Fprint(w, `"maintenance"`)
 		case r.URL.Path == "/api/open/v1/tags":
 			fmt.Fprint(w, `{"tags":[{"name":"quote"}],"totalPages":1}`)
+		case r.URL.Path == "/api/open/v1/collections":
+			fmt.Fprint(w, `{"collections":[{"id":"art","name":"Art"}],"totalPages":1}`)
 		default:
 			fmt.Fprint(w, `{"images":[{"id":"real"}]}`)
 		}
@@ -360,14 +362,22 @@ func TestReaderBackdropDoesNotCacheResponsesItsEndpointRejects(t *testing.T) {
 	defer srv.Close()
 	cacheDir := t.TempDir()
 	page := func() error {
-		_, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "")
+		_, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "", "")
 		return err
 	}
 	tags := func() error {
-		_, _, err := fetchReaderBackdropTags(srv.URL, cacheDir, 1, "")
+		_, _, err := fetchReaderBackdropTags(srv.URL, cacheDir, 1, "", "popular")
 		return err
 	}
-	endpoints := map[string]func() error{"page": page, "tags": tags}
+	collection := func() error {
+		_, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "", "art")
+		return err
+	}
+	collections := func() error {
+		_, _, err := fetchReaderBackdropCollections(srv.URL, cacheDir, 1, "", "likes")
+		return err
+	}
+	endpoints := map[string]func() error{"page": page, "tags": tags, "collection": collection, "collections": collections}
 	for name, fetch := range endpoints {
 		if err := fetch(); err == nil {
 			t.Fatalf("%s: a JSON string parsed as a ReaderBackdrop response", name)
@@ -604,7 +614,7 @@ func TestReaderBackdropFilesShareTheRateLimit(t *testing.T) {
 	if err := m.GuardReaderBackdrop(func() error { thumbnailRequested = true; return nil }); !errors.As(err, &rateLimited) || thumbnailRequested {
 		t.Fatalf("thumbnail during the wait: requested=%t err=%v", thumbnailRequested, err)
 	}
-	if _, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, st.CacheDir, 1, "", "", ""); !errors.As(err, &rateLimited) {
+	if _, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, st.CacheDir, 1, "", "", "", ""); !errors.As(err, &rateLimited) {
 		t.Fatalf("API during the wait = %v, want a rate limit", err)
 	}
 	if requests.Load() != 1 {

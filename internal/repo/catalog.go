@@ -462,26 +462,49 @@ type readerBackdropImage struct {
 }
 
 type readerBackdropResponse struct {
-	Images     []readerBackdropImage `json:"images"`
-	Total      int                   `json:"total"`
-	TotalPages int                   `json:"totalPages"`
+	Images      []readerBackdropImage `json:"images"`
+	Total       int                   `json:"total"`
+	TotalPages  int                   `json:"totalPages"`
+	CurrentPage int                   `json:"currentPage"`
+	// A collection's images come with their own count and pages.
+	ImagesTotal      int `json:"imagesTotal"`
+	ImagesTotalPages int `json:"imagesTotalPages"`
+	ImagesPage       int `json:"imagesPage"`
 }
 
 type ReaderBackdropTag struct {
-	Name string `json:"name"`
+	Name       string `json:"name"`
+	ImageCount int    `json:"imageCount"`
+}
+
+type ReaderBackdropCollection struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	ImageCount int      `json:"imageCount"`
+	Tags       []string `json:"tags,omitempty"`
 }
 
 const (
 	readerBackdropAPIPath = "api/open/v1/"
-	// ReaderBackdropMaxPage is the last page the API serves. It answers a
-	// higher one with this page again, while totalPages keeps counting.
-	ReaderBackdropMaxPage = 100
+	// ReaderBackdropMaxPage bounds the pages a client may ask for. The API
+	// documents pages 1 to 100 but serves every page it counts in totalPages.
+	ReaderBackdropMaxPage = 10000
 	// ReaderBackdropMaxSearch is the longest search the API takes, in characters.
-	ReaderBackdropMaxSearch   = 100
-	readerBackdropPageSize    = 24
-	readerBackdropMaxPageSize = 48
-	readerBackdropTagPageSize = 100
+	ReaderBackdropMaxSearch  = 100
+	readerBackdropPageSize   = 24
+	readerBackdropGroupLimit = 24
 )
+
+// readerBackdropNSFW reports an NSFW tag. The API leaves such images out of
+// /images, and promises nothing for collections, so they are skipped here too.
+func readerBackdropNSFW(tags []string) bool {
+	for _, tag := range tags {
+		if strings.EqualFold(strings.TrimSpace(tag), "nsfw") {
+			return true
+		}
+	}
+	return false
+}
 
 // FetchCatalog downloads the repo catalog, auto-detecting between ZenPM manifest.json
 // and KindleForge registry.json formats.
@@ -540,17 +563,22 @@ func IsReaderBackdropRepo(repoName, repoURL string) bool {
 }
 
 func fetchReaderBackdropCatalog(repoName, repoURL string, priority int, cacheDir string) ([]*CatalogEntry, error) {
-	entries, _, _, err := fetchReaderBackdropPage(repoName, repoURL, priority, cacheDir, 1, "", "", "downloads")
+	entries, _, _, err := fetchReaderBackdropPage(repoName, repoURL, priority, cacheDir, 1, "", "", "downloads", "")
 	return entries, err
 }
 
 // fetchReaderBackdropPage returns one page of images, the number of pages that
 // can be asked for and the number of images that match.
-func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir string, page int, search, tag, sortBy string) ([]*CatalogEntry, int, int, error) {
+func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir string, page int, search, tag, sortBy, collection string) ([]*CatalogEntry, int, int, error) {
 	if page < 1 || page > ReaderBackdropMaxPage {
 		return nil, 0, 0, fmt.Errorf("invalid ReaderBackdrop page %d", page)
 	}
-	limit := readerBackdropPageSize
+	if collection != "" {
+		return fetchReaderBackdropCollection(repoName, repoURL, priority, cacheDir, collection, page)
+	}
+	fetch := func(page int) (readerBackdropResponse, error) {
+		return fetchReaderBackdropImages(repoName, repoURL, cacheDir, page, search, tag, sortBy)
+	}
 	switch sortBy {
 	case "":
 		sortBy = "downloads"
@@ -559,32 +587,45 @@ func fetchReaderBackdropPage(repoName, repoURL string, priority int, cacheDir st
 	case "oldest":
 		// The API has no such order: read the newest-first pages from the end.
 		sortBy = "newest"
-		first, err := fetchReaderBackdropImages(repoName, repoURL, cacheDir, 1, limit, search, tag, sortBy)
-		if err == nil && first.TotalPages > ReaderBackdropMaxPage {
-			// The end is past the last page served; larger pages reach it.
-			limit = readerBackdropMaxPageSize
-			first, err = fetchReaderBackdropImages(repoName, repoURL, cacheDir, 1, limit, search, tag, sortBy)
-		}
+		first, err := fetch(1)
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		totalPages := min(first.TotalPages, ReaderBackdropMaxPage)
-		if page > totalPages {
-			return nil, totalPages, first.Total, nil
+		last := first.TotalPages
+		if last > 1 {
+			// Ask where the end really is: a page the API does not serve
+			// comes back as the last one it does.
+			end, err := fetch(last)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			if served := end.CurrentPage; served > 0 && served < last {
+				last = served
+			}
 		}
-		page = totalPages - page + 1
+		if page > last {
+			return nil, last, first.Total, nil
+		}
+		response, err := fetch(last - page + 1)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		return parseReaderBackdropCatalog(repoName, repoURL, priority, response.Images), last, first.Total, nil
 	}
-	response, err := fetchReaderBackdropImages(repoName, repoURL, cacheDir, page, limit, search, tag, sortBy)
+	response, err := fetch(page)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return parseReaderBackdropCatalog(repoName, repoURL, priority, response.Images),
-		min(response.TotalPages, ReaderBackdropMaxPage), response.Total, nil
+	if served := response.CurrentPage; served > 0 && served != page {
+		// A page past the last one served comes back as another page: stop there.
+		return nil, min(served, page-1), response.Total, nil
+	}
+	return parseReaderBackdropCatalog(repoName, repoURL, priority, response.Images), response.TotalPages, response.Total, nil
 }
 
-func fetchReaderBackdropImages(repoName, repoURL, cacheDir string, page, limit int, search, tag, sortBy string) (readerBackdropResponse, error) {
+func fetchReaderBackdropImages(repoName, repoURL, cacheDir string, page int, search, tag, sortBy string) (readerBackdropResponse, error) {
 	var response readerBackdropResponse
-	query := "sortBy=" + url.QueryEscape(sortBy) + "&limit=" + strconv.Itoa(limit) + "&page=" + strconv.Itoa(page)
+	query := "sortBy=" + url.QueryEscape(sortBy) + "&limit=" + strconv.Itoa(readerBackdropPageSize) + "&page=" + strconv.Itoa(page)
 	if search = strings.TrimSpace(search); search != "" {
 		query += "&search=" + url.QueryEscape(search)
 	}
@@ -603,14 +644,37 @@ func fetchReaderBackdropImages(repoName, repoURL, cacheDir string, page, limit i
 	return response, nil
 }
 
-// fetchReaderBackdropTags returns one page of tags, in alphabetical order, and
-// the number of pages.
-func fetchReaderBackdropTags(repoURL, cacheDir string, page int, search string) ([]ReaderBackdropTag, int, error) {
+// fetchReaderBackdropCollection returns one page of a collection's images. The
+// API cannot sort them.
+func fetchReaderBackdropCollection(repoName, repoURL string, priority int, cacheDir, collection string, page int) ([]*CatalogEntry, int, int, error) {
+	apiURL := joinURL(repoURL, readerBackdropAPIPath+"collections/"+url.PathEscape(collection))
+	query := "limit=" + strconv.Itoa(readerBackdropPageSize) + "&page=" + strconv.Itoa(page)
+	data, err := readerBackdropGet(cacheDir, apiURL, query, decodesAs[readerBackdropResponse])
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("fetch %s?%s: %w", apiURL, query, err)
+	}
+	var response readerBackdropResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, 0, 0, fmt.Errorf("parse ReaderBackdrop collection: %w", err)
+	}
+	if served := response.ImagesPage; served > 0 && served != page {
+		return nil, min(served, page-1), response.ImagesTotal, nil
+	}
+	return parseReaderBackdropCatalog(repoName, repoURL, priority, response.Images),
+		max(1, response.ImagesTotalPages), response.ImagesTotal, nil
+}
+
+// fetchReaderBackdropTags returns one page of tags and the number of pages:
+// the most used first when sortBy is "popular", otherwise alphabetically.
+func fetchReaderBackdropTags(repoURL, cacheDir string, page int, search, sortBy string) ([]ReaderBackdropTag, int, error) {
 	type tagsResponse struct {
 		Tags       []ReaderBackdropTag `json:"tags"`
 		TotalPages int                 `json:"totalPages"`
 	}
-	query := "limit=" + strconv.Itoa(readerBackdropTagPageSize) + "&page=" + strconv.Itoa(page)
+	query := "limit=" + strconv.Itoa(readerBackdropGroupLimit) + "&page=" + strconv.Itoa(page)
+	if sortBy == "popular" {
+		query += "&sortBy=popular"
+	}
 	if search = strings.TrimSpace(search); search != "" {
 		query += "&search=" + url.QueryEscape(search)
 	}
@@ -622,14 +686,52 @@ func fetchReaderBackdropTags(repoURL, cacheDir string, page int, search string) 
 	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, 0, fmt.Errorf("parse ReaderBackdrop tags: %w", err)
 	}
-	return response.Tags, min(response.TotalPages, ReaderBackdropMaxPage), nil
+	tags := make([]ReaderBackdropTag, 0, len(response.Tags))
+	for _, tag := range response.Tags {
+		if name := strings.TrimSpace(tag.Name); name != "" && !readerBackdropNSFW([]string{name}) {
+			tags = append(tags, tag)
+		}
+	}
+	return tags, response.TotalPages, nil
+}
+
+// fetchReaderBackdropCollections returns one page of collections and the
+// number of pages: the most liked or followed first when sortBy says so,
+// otherwise the newest.
+func fetchReaderBackdropCollections(repoURL, cacheDir string, page int, search, sortBy string) ([]ReaderBackdropCollection, int, error) {
+	type collectionsResponse struct {
+		Collections []ReaderBackdropCollection `json:"collections"`
+		TotalPages  int                        `json:"totalPages"`
+	}
+	query := "limit=" + strconv.Itoa(readerBackdropGroupLimit) + "&page=" + strconv.Itoa(page)
+	if sortBy == "likes" || sortBy == "follows" {
+		query += "&sortBy=" + sortBy
+	}
+	if search = strings.TrimSpace(search); search != "" {
+		query += "&search=" + url.QueryEscape(search)
+	}
+	data, err := readerBackdropGet(cacheDir, joinURL(repoURL, readerBackdropAPIPath+"collections"), query, decodesAs[collectionsResponse])
+	if err != nil {
+		return nil, 0, err
+	}
+	var response collectionsResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, 0, fmt.Errorf("parse ReaderBackdrop collections: %w", err)
+	}
+	collections := make([]ReaderBackdropCollection, 0, len(response.Collections))
+	for _, collection := range response.Collections {
+		if collection.ID != "" && !strings.ContainsAny(collection.ID, "/\\") && !readerBackdropNSFW(collection.Tags) {
+			collections = append(collections, collection)
+		}
+	}
+	return collections, response.TotalPages, nil
 }
 
 func parseReaderBackdropCatalog(repoName, repoURL string, priority int, images []readerBackdropImage) []*CatalogEntry {
 	entries := make([]*CatalogEntry, 0, len(images))
 	for _, image := range images {
 		image.ID = strings.TrimSpace(image.ID)
-		if image.ID == "" || strings.ContainsAny(image.ID, "/\\") {
+		if image.ID == "" || strings.ContainsAny(image.ID, "/\\") || readerBackdropNSFW(image.Tags) {
 			continue
 		}
 		packageID := "readerbackdrop-" + image.ID

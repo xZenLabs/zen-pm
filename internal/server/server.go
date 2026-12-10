@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -796,6 +797,13 @@ func (s *Server) handleRepoByName(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// readerBackdropGroupSorts lists the orders ReaderBackdrop offers for its
+// tags and its collections; "" is the API's default for each.
+var readerBackdropGroupSorts = map[string][]string{
+	"tags":        {"", "popular", "name"},
+	"collections": {"", "likes", "follows", "newest"},
+}
+
 func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		s.mu.Lock()
@@ -820,33 +828,10 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
 		return
 	}
-	if r.URL.Query().Get("readerbackdrop") == "tags" {
+	if kind := r.URL.Query().Get("readerbackdrop"); kind == "tags" || kind == "collections" {
 		var request struct {
 			Page   int    `json:"page"`
 			Search string `json:"search"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&request); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if request.Page < 1 || request.Page > repo.ReaderBackdropMaxPage ||
-			utf8.RuneCountInString(request.Search) > repo.ReaderBackdropMaxSearch {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ReaderBackdrop filters"})
-			return
-		}
-		tags, totalPages, err := s.repos.ReaderBackdropTags(request.Page, request.Search)
-		if err != nil {
-			writeSourceError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"tags": tags, "page": request.Page, "total_pages": totalPages})
-		return
-	}
-	if r.URL.Query().Get("readerbackdrop") == "1" {
-		var request struct {
-			Page   int    `json:"page"`
-			Search string `json:"search"`
-			Tag    string `json:"tag"`
 			SortBy string `json:"sort_by"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&request); err != nil {
@@ -854,12 +839,46 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if request.Page < 1 || request.Page > repo.ReaderBackdropMaxPage ||
+			utf8.RuneCountInString(request.Search) > repo.ReaderBackdropMaxSearch ||
+			!slices.Contains(readerBackdropGroupSorts[kind], request.SortBy) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ReaderBackdrop filters"})
+			return
+		}
+		var items interface{}
+		var totalPages int
+		var err error
+		if kind == "tags" {
+			items, totalPages, err = s.repos.ReaderBackdropTags(request.Page, request.Search, request.SortBy)
+		} else {
+			items, totalPages, err = s.repos.ReaderBackdropCollections(request.Page, request.Search, request.SortBy)
+		}
+		if err != nil {
+			writeSourceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{kind: items, "page": request.Page, "total_pages": totalPages})
+		return
+	}
+	if r.URL.Query().Get("readerbackdrop") == "1" {
+		var request struct {
+			Page       int    `json:"page"`
+			Search     string `json:"search"`
+			Tag        string `json:"tag"`
+			SortBy     string `json:"sort_by"`
+			Collection string `json:"collection"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if request.Page < 1 || request.Page > repo.ReaderBackdropMaxPage ||
 			utf8.RuneCountInString(request.Search) > repo.ReaderBackdropMaxSearch || len(request.Tag) > 100 ||
+			len(request.Collection) > 100 || strings.ContainsAny(request.Collection, "/\\") || request.Collection == "." || request.Collection == ".." ||
 			(request.SortBy != "" && request.SortBy != "downloads" && request.SortBy != "createdAt" && request.SortBy != "oldest") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ReaderBackdrop filters"})
 			return
 		}
-		totalPages, total, ids, err := s.repos.LoadReaderBackdropPage(request.Page, request.Search, request.Tag, request.SortBy)
+		totalPages, total, ids, err := s.repos.LoadReaderBackdropPage(request.Page, request.Search, request.Tag, request.SortBy, request.Collection)
 		if err != nil {
 			writeSourceError(w, err)
 			return

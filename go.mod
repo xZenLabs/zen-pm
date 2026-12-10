@@ -4,6 +4,7 @@ go 1.26.11
 
 require (
 	github.com/mattn/go-sqlite3 v1.14.22
+	golang.org/x/image v0.45.0
 	modernc.org/sqlite v1.29.10
 )
 
