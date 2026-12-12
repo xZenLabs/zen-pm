@@ -193,7 +193,7 @@ func TestReaderBackdropRateLimitReachesTheClient(t *testing.T) {
 	srv := New(st, repos, pkg.New(st, repos, "host"), 0)
 
 	for _, target := range []string{
-		"/repo/refresh?readerbackdrop=1", "/repo/refresh?readerbackdrop=categories", "/repo/refresh?readerbackdrop=collections",
+		"/repo/refresh?readerbackdrop=1", "/repo/refresh?readerbackdrop=tags", "/repo/refresh?readerbackdrop=collections",
 	} {
 		rec := httptest.NewRecorder()
 		srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"page":1}`)))
@@ -298,25 +298,25 @@ func TestRepoAPIRejectsLocalURLsBeforeChangingRepos(t *testing.T) {
 
 func TestReaderBackdropPageRefresh(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/tags/popular" {
-			if r.URL.Query().Get("limit") != "50" {
+		if r.URL.Path == "/api/open/v1/tags" {
+			if r.URL.RawQuery != "limit=24&page=2&sortBy=popular&search=quo+te" {
 				t.Errorf("tags query = %s", r.URL.RawQuery)
 			}
-			_, _ = io.WriteString(w, `[{"name":"quote","count":12}]`)
+			_, _ = io.WriteString(w, `{"tags":[{"name":"quote","imageCount":12}],"total":214,"totalPages":3,"currentPage":2}`)
 			return
 		}
-		if r.URL.Path == "/api/collections" {
-			if r.URL.Query().Get("page") != "2" {
+		if r.URL.Path == "/api/open/v1/collections" {
+			if r.URL.RawQuery != "limit=24&page=2&sortBy=follows" {
 				t.Errorf("collections query = %s", r.URL.RawQuery)
 			}
-			_, _ = io.WriteString(w, `{"collections":[{"id":"books","name":"Books","imageCount":1}],"totalPages":3}`)
+			_, _ = io.WriteString(w, `{"collections":[{"id":"books","name":"Books","imageCount":1}],"total":60,"totalPages":3,"currentPage":2}`)
 			return
 		}
-		if r.URL.Path == "/api/collections/books" {
+		if r.URL.Path == "/api/open/v1/collections/books" {
 			if r.URL.Query().Get("limit") != "24" || r.URL.Query().Get("page") != "2" {
 				t.Errorf("collection images query = %s", r.URL.RawQuery)
 			}
-			_, _ = io.WriteString(w, `{"images":[{"id":"book","title":"Book"}],"imagesTotal":25,"imagesTotalPages":2}`)
+			_, _ = io.WriteString(w, `{"collection":{"id":"books"},"images":[{"id":"book","title":"Book"}],"imagesTotal":25,"imagesTotalPages":2,"imagesPage":2}`)
 			return
 		}
 		if r.URL.Query().Get("search") != "forest" || r.URL.Query().Get("tag") != "quote" {
@@ -327,7 +327,7 @@ func TestReaderBackdropPageRefresh(t *testing.T) {
 			http.Error(w, "unexpected page", http.StatusBadRequest)
 			return
 		}
-		if r.URL.Query().Get("sortBy") != "createdAt" {
+		if r.URL.Query().Get("sortBy") != "newest" {
 			t.Errorf("sort query = %s", r.URL.RawQuery)
 		}
 		_, _ = io.WriteString(w, `{"images":[],"total":192,"totalPages":4,"currentPage":2}`)
@@ -352,13 +352,13 @@ func TestReaderBackdropPageRefresh(t *testing.T) {
 		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=categories", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"quote"`) {
-		t.Fatalf("categories response = %d %s", rec.Code, rec.Body.String())
+	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=tags", strings.NewReader(`{"page":2,"search":"quo te","sort_by":"popular"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"tags":[{"name":"quote","imageCount":12}]`) || !strings.Contains(rec.Body.String(), `"total_pages":3`) {
+		t.Fatalf("tags response = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=collections&page=2", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"Books"`) || !strings.Contains(rec.Body.String(), `"total_pages":3`) {
+	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=collections", strings.NewReader(`{"page":2,"sort_by":"follows"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"collections":[{"id":"books","name":"Books","imageCount":1}]`) || !strings.Contains(rec.Body.String(), `"total_pages":3`) {
 		t.Fatalf("collections response = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
@@ -367,17 +367,26 @@ func TestReaderBackdropPageRefresh(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"total":25`) || !strings.Contains(rec.Body.String(), `"total_pages":2`) {
 		t.Fatalf("collection response = %d %s", rec.Code, rec.Body.String())
 	}
-	for _, body := range []string{`{"page":1,"sort_by":"invalid"}`, `{"page":1,"collection":"../books"}`, `{"page":1,"collection":".."}`} {
+	for _, tc := range []struct{ kind, body string }{
+		{"1", `{"page":1,"sort_by":"invalid"}`},
+		{"1", `{"page":10001}`},
+		{"1", `{"page":1,"collection":"../books"}`},
+		{"1", `{"page":1,"collection":".."}`},
+		{"1", `{"page":1,"search":"` + strings.Repeat("é", 101) + `"}`},
+		{"tags", `{"page":0}`},
+		{"tags", `{"page":10001}`},
+		{"tags", `{"page":1,"sort_by":"newest"}`},
+		{"tags", `{"page":1,"search":"` + strings.Repeat("é", 101) + `"}`},
+		{"collections", `{"page":0}`},
+		{"collections", `{"page":1,"sort_by":"popular"}`},
+		{"tags", `{"page":1,"sort_by":"likes"}`},
+		{"collections", `{"page":1,"search":"` + strings.Repeat("é", 101) + `"}`},
+	} {
 		rec = httptest.NewRecorder()
-		srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=1", strings.NewReader(body)))
+		srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop="+tc.kind, strings.NewReader(tc.body)))
 		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("invalid filters: %d %s", rec.Code, rec.Body.String())
+			t.Fatalf("invalid filters %s: %d %s", tc.body, rec.Code, rec.Body.String())
 		}
-	}
-	rec = httptest.NewRecorder()
-	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=collections&page=0", nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid page: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1039,7 +1048,7 @@ func TestReaderBackdropThumbnailsShareTheRateLimit(t *testing.T) {
 		t.Fatalf("cached thumbnail during the wait = HTTP %d %q after %d requests", cachedRec.Code, cachedRec.Body.String(), preparer.previewCalls.Load())
 	}
 	rec := httptest.NewRecorder()
-	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=categories", nil))
+	srv.handleRepoRefresh(rec, httptest.NewRequest(http.MethodPost, "/repo/refresh?readerbackdrop=tags", strings.NewReader(`{"page":1}`)))
 	if rec.Code != http.StatusTooManyRequests || apiRequests.Load() != 0 {
 		t.Fatalf("tags during a thumbnail rate limit = HTTP %d after %d API requests", rec.Code, apiRequests.Load())
 	}

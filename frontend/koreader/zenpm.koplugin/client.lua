@@ -324,13 +324,22 @@ function Client:load_readerbackdrop(page, search, tag, sort_by, collection)
     }, REPO_REFRESH_TIMEOUT))
 end
 
-function Client:readerbackdrop_categories()
-    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=categories", nil, REPO_REFRESH_TIMEOUT))
+-- sort_by is "popular" (the most used first) or "name".
+function Client:readerbackdrop_tags(page, search, sort_by)
+    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=tags", {
+        page = page or 1,
+        search = search or "",
+        sort_by = sort_by or "popular",
+    }, REPO_REFRESH_TIMEOUT))
 end
 
-function Client:readerbackdrop_collections(page)
-    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=collections&page=" .. tostring(page or 1),
-        nil, REPO_REFRESH_TIMEOUT))
+-- sort_by is "likes", "follows" or "newest".
+function Client:readerbackdrop_collections(page, search, sort_by)
+    return backend_error(self:request("POST", "/repo/refresh?readerbackdrop=collections", {
+        page = page or 1,
+        search = search or "",
+        sort_by = sort_by or "likes",
+    }, REPO_REFRESH_TIMEOUT))
 end
 
 function Client:scan_installed_plugins()

@@ -224,7 +224,7 @@ assert(rendered_about_settings)
 AppView.draw_content({
     app = {
         state = { page = "readerbackdrop_groups", scroll = {}, visible_packages = { { id = "quote" } },
-            readerbackdrop = { groups = { items = {} } }, filters = { readerbackdrop = "" } },
+            readerbackdrop = { groups = { kind = "tags", items = {} } }, filters = { readerbackdrop = "" } },
         scroll_key = function() return "readerbackdrop:tags" end,
     },
 }, {}, 0, 0, 100, 100)

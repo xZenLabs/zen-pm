@@ -152,3 +152,106 @@ func TestPrepareReportsEveryFailureInURLOrder(t *testing.T) {
 		t.Fatalf("Prepare() error = %q, want %q", err, want)
 	}
 }
+
+func TestPrepareURLConvertsWebPToPNG(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		pixel       color.NRGBA
+		transparent bool
+	}{
+		{name: "opaque", pixel: color.NRGBA{R: 200, G: 40, B: 10, A: 255}},
+		{name: "transparent", pixel: color.NRGBA{R: 0, G: 0, B: 0, A: 0}, transparent: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "image/webp")
+				_, _ = w.Write(losslessWebP(30, 20, test.pixel))
+			}))
+			defer server.Close()
+			cache := New(t.TempDir())
+			cache.client = server.Client()
+			cache.allowUnsafe = true
+
+			file, transparent, err := cache.PrepareURL(server.URL + "/thumbnail")
+			if err != nil {
+				t.Fatalf("PrepareURL() error = %v", err)
+			}
+			if transparent != test.transparent {
+				t.Fatalf("PrepareURL() transparent = %t, want %t", transparent, test.transparent)
+			}
+			handle, err := os.Open(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared, format, err := image.Decode(handle)
+			handle.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if format != "png" || prepared.Bounds().Dx() != 30 || prepared.Bounds().Dy() != 20 {
+				t.Fatalf("prepared image = %s %v, want png 30x20", format, prepared.Bounds())
+			}
+			// A transparent source is laid on white, as the device shows it.
+			want := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+			if !test.transparent {
+				want = test.pixel
+			}
+			if got := color.NRGBAModel.Convert(prepared.At(15, 10)).(color.NRGBA); got != want {
+				t.Fatalf("prepared pixel = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// losslessWebP returns a lossless WebP of one colour. The standard library has
+// no WebP encoder, so the bitstream is written by hand: every channel has a
+// prefix code of one symbol, which costs no bits per pixel.
+func losslessWebP(width, height int, pixel color.NRGBA) []byte {
+	var bits webPBitWriter
+	bits.write(uint32(width-1), 14)
+	bits.write(uint32(height-1), 14)
+	bits.write(1, 1) // alpha is used
+	bits.write(0, 3) // version 0
+	bits.write(0, 1) // no transform
+	bits.write(0, 1) // no colour cache
+	bits.write(0, 1) // one group of prefix codes for the whole image
+	for _, value := range []uint8{pixel.G, pixel.R, pixel.B, pixel.A} {
+		bits.write(1, 1) // simple code
+		bits.write(0, 1) // of one symbol
+		bits.write(1, 1) // that takes 8 bits
+		bits.write(uint32(value), 8)
+	}
+	bits.write(1, 1) // the distance code, never used, also has one symbol
+	bits.write(0, 1)
+	bits.write(0, 1)
+	bits.write(0, 1)
+
+	chunk := append([]byte{0x2f}, bits.data...) // VP8L signature
+	if len(chunk)%2 == 1 {
+		chunk = append(chunk, 0)
+	}
+	le32 := func(value int) []byte {
+		return []byte{byte(value), byte(value >> 8), byte(value >> 16), byte(value >> 24)}
+	}
+	data := []byte("RIFF")
+	data = append(data, le32(4+8+len(chunk))...)
+	data = append(data, "WEBPVP8L"...)
+	data = append(data, le32(len(chunk))...)
+	return append(data, chunk...)
+}
+
+// webPBitWriter packs bits least significant first, as VP8L reads them.
+type webPBitWriter struct {
+	data []byte
+	used uint
+}
+
+func (w *webPBitWriter) write(value uint32, count uint) {
+	for i := uint(0); i < count; i++ {
+		if w.used%8 == 0 {
+			w.data = append(w.data, 0)
+		}
+		w.data[len(w.data)-1] |= byte(value>>i&1) << (w.used % 8)
+		w.used++
+	}
+}

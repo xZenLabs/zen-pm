@@ -126,7 +126,7 @@ func TestReaderBackdropHonoursRetryAfter(t *testing.T) {
 		t.Fatalf("requests during the wait = %d, error = %v; want 2 and a rate limit", requests.Load(), err)
 	}
 	// The tags and collections share the limit.
-	if _, err := fetchReaderBackdropTags(srv.URL, cacheDir); !errors.As(err, &rateLimited) || requests.Load() != 2 {
+	if _, _, err := fetchReaderBackdropTags(srv.URL, cacheDir, 1, "", "popular"); !errors.As(err, &rateLimited) || requests.Load() != 2 {
 		t.Fatalf("tags during the wait: %d requests, error = %v", requests.Load(), err)
 	}
 
@@ -149,7 +149,7 @@ func TestReaderBackdropBacksOffWithoutRetryAfter(t *testing.T) {
 	cacheDir := t.TempDir()
 	retryPath := filepath.Join(cacheDir, "readerbackdrop", "retry-after")
 	for _, want := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
-		_, err := readerBackdropGet(cacheDir, srv.URL+"/api/images", "page=1", decodesAs[readerBackdropResponse])
+		_, err := readerBackdropGet(cacheDir, srv.URL+"/api/open/v1/images", "page=1", decodesAs[readerBackdropResponse])
 		var rateLimited *RateLimitedError
 		if !errors.As(err, &rateLimited) {
 			t.Fatalf("error = %v, want RateLimitedError", err)
@@ -176,7 +176,7 @@ func TestReaderBackdropSuccessKeepsALimitRecordedMeanwhile(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := readerBackdropGet(cacheDir, srv.URL+"/api/images", "page=1", decodesAs[readerBackdropResponse]); err != nil {
+	if _, err := readerBackdropGet(cacheDir, srv.URL+"/api/open/v1/images", "page=1", decodesAs[readerBackdropResponse]); err != nil {
 		t.Fatal(err)
 	}
 	if until, step := readRetryAfter(retryPath); !time.Now().Before(until) || step != 10*time.Minute {
@@ -215,7 +215,7 @@ func TestReaderBackdropStaleCopyCoversOutagesOnly(t *testing.T) {
 	defer srv.Close()
 	cacheDir := t.TempDir()
 	get := func() ([]byte, error) {
-		return readerBackdropGet(cacheDir, srv.URL+"/api/images", "page=1", decodesAs[readerBackdropResponse])
+		return readerBackdropGet(cacheDir, srv.URL+"/api/open/v1/images", "page=1", decodesAs[readerBackdropResponse])
 	}
 	if _, err := get(); err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestReaderBackdropStaleCopyHasAMaximumAge(t *testing.T) {
 	defer srv.Close()
 	cacheDir := t.TempDir()
 	get := func() ([]byte, error) {
-		return readerBackdropGet(cacheDir, srv.URL+"/api/images", "page=1", decodesAs[readerBackdropResponse])
+		return readerBackdropGet(cacheDir, srv.URL+"/api/open/v1/images", "page=1", decodesAs[readerBackdropResponse])
 	}
 	if _, err := get(); err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestReaderBackdropWaitStartsWhenTheResponseArrives(t *testing.T) {
 	}))
 	defer srv.Close()
 	cacheDir := t.TempDir()
-	_, err := readerBackdropGet(cacheDir, srv.URL+"/api/images", "page=1", decodesAs[readerBackdropResponse])
+	_, err := readerBackdropGet(cacheDir, srv.URL+"/api/open/v1/images", "page=1", decodesAs[readerBackdropResponse])
 	var rateLimited *RateLimitedError
 	if !errors.As(err, &rateLimited) || !time.Now().Before(rateLimited.Until) {
 		t.Fatalf("error = %v; want a wait that is not over when a slow response arrives", err)
@@ -351,9 +351,9 @@ func TestReaderBackdropDoesNotCacheResponsesItsEndpointRejects(t *testing.T) {
 		case down.Load():
 			// Valid JSON, but not what any endpoint answers with.
 			fmt.Fprint(w, `"maintenance"`)
-		case r.URL.Path == "/api/tags/popular":
-			fmt.Fprint(w, `[{"name":"quote","count":12}]`)
-		case r.URL.Path == "/api/collections":
+		case r.URL.Path == "/api/open/v1/tags":
+			fmt.Fprint(w, `{"tags":[{"name":"quote"}],"totalPages":1}`)
+		case r.URL.Path == "/api/open/v1/collections":
 			fmt.Fprint(w, `{"collections":[{"id":"art","name":"Art"}],"totalPages":1}`)
 		default:
 			fmt.Fprint(w, `{"images":[{"id":"real"}]}`)
@@ -365,19 +365,19 @@ func TestReaderBackdropDoesNotCacheResponsesItsEndpointRejects(t *testing.T) {
 		_, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "", "")
 		return err
 	}
+	tags := func() error {
+		_, _, err := fetchReaderBackdropTags(srv.URL, cacheDir, 1, "", "popular")
+		return err
+	}
 	collection := func() error {
 		_, _, _, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, cacheDir, 1, "", "", "", "art")
 		return err
 	}
 	collections := func() error {
-		_, _, err := fetchReaderBackdropCollections(srv.URL, cacheDir, 1)
+		_, _, err := fetchReaderBackdropCollections(srv.URL, cacheDir, 1, "", "likes")
 		return err
 	}
-	tags := func() error {
-		_, err := fetchReaderBackdropTags(srv.URL, cacheDir)
-		return err
-	}
-	endpoints := map[string]func() error{"page": page, "collection": collection, "collections": collections, "tags": tags}
+	endpoints := map[string]func() error{"page": page, "tags": tags, "collection": collection, "collections": collections}
 	for name, fetch := range endpoints {
 		if err := fetch(); err == nil {
 			t.Fatalf("%s: a JSON string parsed as a ReaderBackdrop response", name)
@@ -576,7 +576,7 @@ func TestReaderBackdropFilesShareTheRateLimit(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path == "/api/images/abc/download" {
+		if r.URL.Path == "/f/abc" {
 			w.Header().Set("Retry-After", "120")
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
@@ -595,7 +595,7 @@ func TestReaderBackdropFilesShareTheRateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	imageURL := srv.URL + "/api/images/abc/download"
+	imageURL := srv.URL + "/f/abc"
 	image := &CatalogEntry{ID: "readerbackdrop-abc", Repo: "ReaderBackdrop"}
 
 	// A download that is told to slow down starts the wait...
@@ -625,5 +625,50 @@ func TestReaderBackdropFilesShareTheRateLimit(t *testing.T) {
 	err = m.FetchPackageFile(&CatalogEntry{ID: "plugin", Repo: "ZenLabs"}, imageURL, file)
 	if errors.As(err, &rateLimited) || requests.Load() != 2 {
 		t.Fatalf("another source's download = %v after %d requests, want it sent", err, requests.Load())
+	}
+}
+
+func TestReaderBackdropDownloadsComeFromTheImageURL(t *testing.T) {
+	var requested []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.URL.Path)
+		switch r.URL.Path {
+		case "/api/open/v1/images/old":
+			fmt.Fprintf(w, `{"id":"old","imageUrl":"%s/cdn/old"}`, srv.URL)
+		case "/api/open/v1/images/local":
+			fmt.Fprint(w, `{"id":"local","imageUrl":"file:///etc/hosts"}`)
+		case "/cdn/old", "/cdn/new":
+			fmt.Fprint(w, r.URL.Path)
+		default:
+			http.Error(w, "closed to apps", http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(st)
+	entry := &CatalogEntry{Repo: "ReaderBackdrop"}
+	for _, tc := range []struct{ url, want, requests string }{
+		{"/cdn/new", "/cdn/new", "/cdn/new"},
+		// An entry saved before the Open API names the closed website endpoint.
+		{"/api/images/old/download", "/cdn/old", "/api/open/v1/images/old /cdn/old"},
+		{"/api/images/local/download", "", "/api/open/v1/images/local"},
+	} {
+		requested = nil
+		file, err := os.Create(filepath.Join(t.TempDir(), "image"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fetchErr := m.FetchPackageFile(entry, srv.URL+tc.url, file)
+		file.Close()
+		data, err := os.ReadFile(file.Name())
+		if err != nil || string(data) != tc.want || (fetchErr == nil) != (tc.want != "") ||
+			strings.Join(requested, " ") != tc.requests {
+			t.Fatalf("%s: got %q after %v, errors %v, %v", tc.url, data, requested, fetchErr, err)
+		}
 	}
 }

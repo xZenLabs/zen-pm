@@ -199,13 +199,14 @@ source. User-added repositories are refreshed from their URL and assigned
 trust automatically.
 
 ReaderBackdrop is an opt-in source: it is not added on new installs, and updates
-remove the copy that older versions added automatically. **Wallpapers** and
-**Screensavers** are temporarily unavailable in the KOReader plugin; their
-Categories entries are grayed out. When they return, opening either without an
-image source offers to add ReaderBackdrop or a custom repository, and
-ReaderBackdrop can be removed again from **Sources**. Scroll past the bottom to load another page; searching within Wallpapers or
+remove the copy that older versions added automatically. Opening **Wallpapers**
+or **Screensavers** without an image source offers to add ReaderBackdrop or a
+custom repository, and ReaderBackdrop can be removed again from **Sources**.
+Scroll past the bottom to load another page; searching within Wallpapers or
 Screensavers also searches ReaderBackdrop. Wallpapers use its `zen-wallpaper`
-tag, and **Categories** filters Screensavers by ReaderBackdrop's popular tags.
+tag. In Screensavers, **Tags** lists ReaderBackdrop's tags, most used first or
+by name, and **Collections** opens its collections, most liked first, most
+followed first or newest first; both can be searched.
 
 ### Updates and removal
 
@@ -266,8 +267,8 @@ unsigned or plain-HTTP repositories accordingly. See the
 
 ## Build and develop
 
-Building requires Go 1.26.11+. The 32-bit ARM e-reader binaries use a
-separately bootstrapped, patched Go 1.26.11 toolchain for old-kernel
+Building requires Go 1.26.12+. The 32-bit ARM e-reader binaries use a
+separately bootstrapped, patched Go 1.26.12 toolchain for old-kernel
 compatibility. Builds use the SemVer version already in
 `VERSION` and overwrite the prior `dist/` artifacts. Update `VERSION` and
 `frontend/koreader/zenpm.koplugin/_meta.lua` together only when preparing a new

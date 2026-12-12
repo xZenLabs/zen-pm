@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -539,9 +540,9 @@ func TestFetchCatalogUsesReaderBackdropAPI(t *testing.T) {
 		requested = r.URL.RequestURI()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"images":[
-			{"id":"abc123","title":"Moonlight","description":"A moonlit library","device":"Kobo Clara","imageUrl":"https://utfs.io/image","thumbnailUrl":"https://utfs.io/thumb","fileSize":1024,"downloads":42,"createdAt":"2026-09-10T12:00:00Z","tags":[{"name":"books"}],"user":{"name":"Artist"}},
-			{"id":"wallpaper","title":"Zen","imageUrl":"https://utfs.io/wallpaper","tags":[{"name":"ZEN-WALLPAPER"}]},
-			{"id":"hidden","title":"Hidden","isNSFW":true}
+			{"id":"abc123","title":"Moonlight","description":null,"imageUrl":"https://utfs.io/image","thumbnailUrl":"https://utfs.io/thumb","thumbHash":null,"device":"Kobo Clara","downloads":42,"views":50,"createdAt":"2026-09-10T12:00:00.000Z","tags":["books"],"author":{"id":"u1","name":"Artist"},"pageUrl":"https://readerbackdrop.com/backgrounds/abc123"},
+			{"id":"wallpaper","title":"Zen","imageUrl":"https://utfs.io/wallpaper","device":null,"tags":["ZEN-WALLPAPER"],"author":null},
+			{"id":"hidden","title":"Hidden","imageUrl":"https://utfs.io/hidden","tags":["art","NSFW"]}
 		]}`))
 	}))
 	defer srv.Close()
@@ -550,7 +551,7 @@ func TestFetchCatalogUsesReaderBackdropAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requested != "/api/images?sortBy=downloads&limit=24&page=1" {
+	if requested != "/api/open/v1/images?sortBy=downloads&limit=24&page=1" {
 		t.Fatalf("requested %q", requested)
 	}
 	if len(entries) != 2 {
@@ -560,10 +561,10 @@ func TestFetchCatalogUsesReaderBackdropAPI(t *testing.T) {
 	if entry.ID != "readerbackdrop-abc123" || entry.Name != "Moonlight" || entry.Category != "screensavers" || entry.Priority != 42 {
 		t.Fatalf("entry = %#v", entry)
 	}
-	if entry.Source != srv.URL+"/backgrounds/abc123" || entry.IconURL != "https://utfs.io/thumb" {
+	if entry.Source != "https://readerbackdrop.com/backgrounds/abc123" || entry.Author != "Artist" || entry.IconURL != "https://utfs.io/thumb" {
 		t.Fatalf("source/icon = %q, %q", entry.Source, entry.IconURL)
 	}
-	for _, want := range []string{`"asset":"Moonlight"`, `"url":"` + srv.URL + `/api/images/abc123/download"`} {
+	for _, want := range []string{`"asset":"Moonlight"`, `"url":"https://utfs.io/image"`} {
 		if !strings.Contains(entry.Assets, want) {
 			t.Fatalf("assets = %q, want %q", entry.Assets, want)
 		}
@@ -596,7 +597,7 @@ func TestLoadReaderBackdropPageAddsSearchResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requested != "/api/images?sortBy=downloads&limit=24&page=2&search=moon+library%23%40127.0.0.1%2F%3Fx%3D1%26&tag=black+and+white%23%40127.0.0.1" {
+	if requested != "/api/open/v1/images?sortBy=downloads&limit=24&page=2&search=moon+library%23%40127.0.0.1%2F%3Fx%3D1%26&tag=black+and+white%23%40127.0.0.1" {
 		t.Fatalf("requested %q", requested)
 	}
 	if totalPages != 3 {
@@ -616,7 +617,7 @@ func TestLoadReaderBackdropPageAddsSearchResults(t *testing.T) {
 
 func TestReaderBackdropDateSort(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("sortBy") != "createdAt" || r.URL.Query().Get("tag") != "zen-wallpaper" {
+		if r.URL.Query().Get("sortBy") != "newest" || r.URL.Query().Get("tag") != "zen-wallpaper" {
 			t.Errorf("query = %s", r.URL.RawQuery)
 		}
 		fmt.Fprintf(w, `{"images":[{"id":"page%s"}],"total":25,"totalPages":2}`, r.URL.Query().Get("page"))
@@ -638,43 +639,118 @@ func TestReaderBackdropDateSort(t *testing.T) {
 	}
 }
 
+func TestReaderBackdropFollowsTotalPages(t *testing.T) {
+	// 3281 images, as the site had on 2026-12-10: 137 pages of 24. capped
+	// answers every later page with page 100, as the API did on 2026-12-08.
+	var capped atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if r.URL.Query().Get("limit") != "24" {
+			t.Errorf("query = %s", r.URL.RawQuery)
+		}
+		if capped.Load() {
+			page = min(page, 100)
+		}
+		if page > 137 {
+			fmt.Fprintf(w, `{"images":[],"total":3281,"totalPages":137,"currentPage":%d}`, page)
+			return
+		}
+		fmt.Fprintf(w, `{"images":[{"id":"%d"}],"total":3281,"totalPages":137,"currentPage":%d}`, page, page)
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		capped bool
+		sort   string
+		page   int
+		want   string
+		pages  int
+	}{
+		{false, "downloads", 137, "readerbackdrop-137", 137},
+		{false, "downloads", 138, "", 137},
+		{false, "oldest", 1, "readerbackdrop-137", 137},
+		{false, "oldest", 137, "readerbackdrop-1", 137},
+		// A page past the last one served is not shown again.
+		{true, "downloads", 100, "readerbackdrop-100", 137},
+		{true, "downloads", 101, "", 100},
+		{true, "oldest", 1, "readerbackdrop-100", 100},
+		{true, "oldest", 38, "readerbackdrop-63", 100},
+		{true, "oldest", 100, "readerbackdrop-1", 100},
+		{true, "oldest", 101, "", 100},
+	} {
+		capped.Store(tc.capped)
+		entries, pages, total, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, t.TempDir(), tc.page, "", "", tc.sort, "")
+		got := ""
+		if len(entries) == 1 {
+			got = entries[0].ID
+		}
+		if err != nil || pages != tc.pages || total != 3281 || len(entries) > 1 || got != tc.want {
+			t.Fatalf("capped=%t %s page %d: entries=%v pages=%d total=%d err=%v", tc.capped, tc.sort, tc.page, entries, pages, total, err)
+		}
+	}
+}
+
 func TestReaderBackdropCollections(t *testing.T) {
 	var imageRequests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/collections":
-			if r.URL.Query().Get("page") != "2" {
+		case "/api/open/v1/collections":
+			if r.URL.RawQuery != "limit=24&page=2&sortBy=likes&search=book" {
 				t.Errorf("query = %s", r.URL.RawQuery)
 			}
-			io.WriteString(w, `{"collections":[{"id":"books","name":"Books","imageCount":101},{"id":"hidden","isNSFW":true}],"totalPages":2}`)
-		case "/api/collections/books":
+			io.WriteString(w, `{"collections":[{"id":"books","name":"Books","imageCount":101,"tags":["reading"]},{"id":"hidden","name":"Hidden","tags":["nsfw"]},{"id":"a/b","name":"Bad"}],"total":26,"totalPages":2,"currentPage":2}`)
+		case "/api/open/v1/collections/books":
 			imageRequests.Add(1)
 			if r.URL.Query().Get("limit") != "24" {
 				t.Errorf("collection images query = %s", r.URL.RawQuery)
 			}
-			fmt.Fprintf(w, `{"images":[{"id":"collection%s"},{"id":"hidden","isNSFW":true}],"imagesTotal":25,"imagesTotalPages":2}`, r.URL.Query().Get("page"))
-		case "/api/collections/empty":
-			io.WriteString(w, `{"images":[],"imagesTotalPages":1}`)
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			fmt.Fprintf(w, `{"collection":{"id":"books"},"images":[{"id":"collection%d"},{"id":"hidden","tags":["nsfw"]}],"imagesTotal":25,"imagesTotalPages":2,"imagesPage":%d}`, page, min(page, 2))
+		case "/api/open/v1/collections/empty":
+			io.WriteString(w, `{"collection":{"id":"empty"},"images":[],"imagesTotal":0,"imagesTotalPages":0,"imagesPage":1}`)
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 	}))
 	defer srv.Close()
-	collections, pages, err := fetchReaderBackdropCollections(srv.URL, t.TempDir(), 2)
+	collections, pages, err := fetchReaderBackdropCollections(srv.URL, t.TempDir(), 2, " book ", "likes")
 	if err != nil || pages != 2 || len(collections) != 1 || collections[0].ID != "books" || collections[0].ImageCount != 101 {
 		t.Fatalf("collections=%v pages=%d err=%v", collections, pages, err)
 	}
-	entries, pages, total, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, t.TempDir(), 1, "", "", "createdAt", "books")
-	if err != nil || pages != 2 || total != 25 || len(entries) != 1 || entries[0].ID != "readerbackdrop-collection1" || imageRequests.Load() != 1 {
-		t.Fatalf("entries=%v pages=%d total=%d err=%v", entries, pages, total, err)
+	for page, want := range map[int]string{1: "readerbackdrop-collection1", 2: "readerbackdrop-collection2", 3: ""} {
+		entries, pages, total, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, t.TempDir(), page, "", "", "createdAt", "books")
+		got := ""
+		if len(entries) == 1 {
+			got = entries[0].ID
+		}
+		if err != nil || pages != 2 || total != 25 || len(entries) > 1 || got != want {
+			t.Fatalf("page %d: entries=%v pages=%d total=%d err=%v", page, entries, pages, total, err)
+		}
 	}
-	entries, pages, total, err = fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, t.TempDir(), 2, "", "", "createdAt", "books")
-	if err != nil || pages != 2 || total != 25 || len(entries) != 1 || entries[0].ID != "readerbackdrop-collection2" || imageRequests.Load() != 2 {
-		t.Fatalf("second page: entries=%v pages=%d total=%d err=%v", entries, pages, total, err)
+	if imageRequests.Load() != 3 {
+		t.Fatalf("collection image requests = %d", imageRequests.Load())
 	}
-	entries, pages, total, err = fetchReaderBackdropCollection("ReaderBackdrop", srv.URL, 10, t.TempDir(), "empty", 1)
+	entries, pages, total, err := fetchReaderBackdropPage("ReaderBackdrop", srv.URL, 10, t.TempDir(), 1, "", "", "", "empty")
 	if err != nil || pages != 1 || total != 0 || len(entries) != 0 {
 		t.Fatalf("empty collection: entries=%v pages=%d total=%d err=%v", entries, pages, total, err)
+	}
+}
+
+func TestReaderBackdropPopularTags(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("sortBy") == "popular" {
+			io.WriteString(w, `{"tags":[{"name":"png","imageCount":898},{"name":"NSFW","imageCount":5},{"name":" "}],"totalPages":127}`)
+			return
+		}
+		io.WriteString(w, `{"tags":[{"name":"abstract","imageCount":3}],"totalPages":127}`)
+	}))
+	defer srv.Close()
+	tags, pages, err := fetchReaderBackdropTags(srv.URL, t.TempDir(), 1, "", "popular")
+	if err != nil || pages != 127 || len(tags) != 1 || tags[0].Name != "png" || tags[0].ImageCount != 898 {
+		t.Fatalf("popular tags = %v, %d, %v", tags, pages, err)
+	}
+	tags, _, err = fetchReaderBackdropTags(srv.URL, t.TempDir(), 1, "", "name")
+	if err != nil || len(tags) != 1 || tags[0].Name != "abstract" {
+		t.Fatalf("tags by name = %v, %v", tags, err)
 	}
 }
 

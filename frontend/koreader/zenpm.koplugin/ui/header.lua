@@ -378,7 +378,8 @@ function Header.draw(view, bb, x, y, w)
     local sort_kind = ({
         search = "search",
         category_details = "category",
-        readerbackdrop_groups = "readerbackdrop",
+        readerbackdrop_groups = ((view.app.state.readerbackdrop or {}).groups or {}).kind == "tags" and "readerbackdrop"
+            or "readerbackdrop_collections",
         installed = view.app.state.installed_folder and "installed_images" or "installed",
         sources = "sources",
         source_details = "source",

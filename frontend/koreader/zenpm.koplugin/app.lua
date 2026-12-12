@@ -180,7 +180,12 @@ function App:new(plugin)
                 sources = saved_sorts.sources or "name_asc",
                 category = saved_sorts.category or "stars",
                 source = saved_sorts.source or "stars",
-                readerbackdrop = saved_sorts.readerbackdrop or "count",
+                -- Tags come most used first or by name; older versions also saved Z-A.
+                readerbackdrop = (saved_sorts.readerbackdrop == "name_asc" or saved_sorts.readerbackdrop == "name_desc")
+                    and "name_asc" or "count",
+                readerbackdrop_collections = (saved_sorts.readerbackdrop_collections == "follows"
+                    or saved_sorts.readerbackdrop_collections == "newest")
+                    and saved_sorts.readerbackdrop_collections or "likes",
             },
             scroll = {},
             packages = {},
@@ -2469,8 +2474,12 @@ end
 
 function App:reload_current_page()
     if self.state.page == "readerbackdrop_groups" then
-        local groups = self.state.readerbackdrop.groups
-        self:show_readerbackdrop_groups(groups.kind, groups.page)
+        -- A catalog refresh drops the loaded tags and collections.
+        if self.state.readerbackdrop.groups then
+            self:show_readerbackdrop_group_list()
+        else
+            self:show_category_details("screensavers")
+        end
     elseif self.state.page == "package_details" and self.state.current_package then
         self:show_package_details(self.state.current_package.id or self.state.current_package.name, self.state.details_from, true, self.state.details_tab, self.state.current_package.patch_asset or self.state.current_package.icon_pack_asset)
     elseif self.state.page == "installed" and self.state.installed_folder then
@@ -2714,7 +2723,7 @@ local function readerbackdrop_collection(state)
 end
 
 local function readerbackdrop_sort(state)
-    -- ponytail: sort loaded collection images; use remote sorting if the API adds it.
+    -- The API cannot sort a collection's images: they are sorted once loaded.
     if readerbackdrop_collection(state) ~= "" then return "downloads" end
     local sort = (state.sorts or {})[state.page == "source_details" and "source" or "category"]
     return sort == "published_at_desc" and "createdAt" or sort == "published_at_asc" and "oldest" or "downloads"
@@ -2783,24 +2792,21 @@ function App:set_readerbackdrop_collection(collection)
     end
 end
 
-function App:show_readerbackdrop_groups(kind, page)
+-- The API lists tags and collections a page at a time and searches them itself.
+function App:show_readerbackdrop_groups(kind, page, query)
     page = page or 1
+    query = Util.trim(query)
     local groups = self.state.readerbackdrop.groups
-    if page > 1 then
-        if not groups or groups.kind ~= kind or page > groups.total_pages then return false end
-        if kind == "tags" then
-            groups.page = page
-            self:show_readerbackdrop_group_list()
-            return true
-        end
-    end
+    if page > 1 and (not groups or groups.kind ~= kind or page > groups.total_pages) then return false end
     Modals.status(kind == "tags" and _("Loading tags...") or _("Loading collections..."))
     UIManager:forceRePaint()
     local ok, data
     if kind == "tags" then
-        ok, data = self.client:readerbackdrop_categories()
+        ok, data = self.client:readerbackdrop_tags(page, query,
+            (self.state.sorts or {}).readerbackdrop == "name_asc" and "name" or "popular")
     else
-        ok, data = self.client:readerbackdrop_collections(page)
+        ok, data = self.client:readerbackdrop_collections(page, query,
+            (self.state.sorts or {}).readerbackdrop_collections or "likes")
     end
     Modals.close_status()
     if not ok then
@@ -2809,32 +2815,25 @@ function App:show_readerbackdrop_groups(kind, page)
         return false
     end
     data = type(data) == "table" and data or {}
-    local items = page > 1 and groups.items or { { id = "", name = _("All"), readerbackdrop_group = kind } }
+    local items = page > 1 and groups.items or {}
+    if page == 1 and query == "" then
+        table.insert(items, { id = "", name = _("All"), readerbackdrop_group = kind })
+    end
     local seen = {}
     for _i, item in ipairs(items) do seen[item.id] = true end
     local source = kind == "tags" and data.tags or data.collections
     for _i, item in ipairs(type(source) == "table" and source or {}) do
-        if type(item.name) == "string" and item.name ~= ""
-                and (kind ~= "tags" or Util.trim(item.name):lower() ~= "zen-wallpaper")
-                and (kind == "tags" or type(item.id) == "string" and item.id ~= "") then
-            local id = kind == "tags" and item.name or item.id
-            if not seen[id] then
-                seen[id] = true
-                table.insert(items, {
-                    id = id,
-                    name = item.name,
-                    count = kind == "tags" and item.count or item.imageCount,
-                    readerbackdrop_group = kind,
-                })
-            end
+        local id = kind == "tags" and item.name or item.id
+        if type(item.name) == "string" and item.name ~= "" and type(id) == "string" and id ~= ""
+                and not seen[id] and (kind ~= "tags" or Util.trim(item.name):lower() ~= "zen-wallpaper") then
+            seen[id] = true
+            table.insert(items, { id = id, name = item.name, count = item.imageCount, readerbackdrop_group = kind })
         end
     end
     self.state.readerbackdrop.groups = { kind = kind, items = items, page = page,
-        total_pages = kind == "tags" and math.max(1, math.ceil((#items - 1) / 24)) or tonumber(data.total_pages) or 1 }
-    if page == 1 then
-        self.state.filters.readerbackdrop = ""
-        self:reset_scroll("readerbackdrop:" .. kind)
-    end
+        total_pages = tonumber(data.total_pages) or 1 }
+    self.state.filters.readerbackdrop = query
+    if page == 1 then self:reset_scroll("readerbackdrop:" .. kind) end
     self:show_readerbackdrop_group_list()
     return true
 end
@@ -2842,28 +2841,15 @@ end
 function App:show_readerbackdrop_group_list()
     local groups = self.state.readerbackdrop.groups
     self.state.page = "readerbackdrop_groups"
-    local items = Models.sort_packages(Models.filter_packages(groups.items, self.state.filters.readerbackdrop),
-        (self.state.sorts or {}).readerbackdrop or "count", "readerbackdrop")
-    for index, item in ipairs(items) do
-        if item.id == "" then
-            table.remove(items, index)
-            table.insert(items, 1, item)
-            break
-        end
-    end
-    local has_more = groups.page < groups.total_pages
-    if groups.kind == "tags" then
-        local limit = groups.page * 24 + (items[1] and items[1].id == "" and 1 or 0)
-        has_more = #items > limit
-        for index = #items, limit + 1, -1 do items[index] = nil end
-    end
-    if has_more then
-        table.insert(items, {
+    local visible = {}
+    for _i, item in ipairs(groups.items) do table.insert(visible, item) end
+    if groups.page < groups.total_pages then
+        table.insert(visible, {
             name = groups.kind == "tags" and _("Load more tags") or _("Load more collections"),
             readerbackdrop_load_more = true,
         })
     end
-    self.state.visible_packages = items
+    self.state.visible_packages = visible
     self:clear_status()
     self:refresh()
 end
@@ -2881,15 +2867,21 @@ function App:load_readerbackdrop_page(page, query)
     end
     state.loading = true
     local wallpapers = tag == "zen-wallpaper"
-    Modals.status(page == 1 and (query ~= "" and _("Searching ReaderBackdrop...")
+    local search = collection == "" and query or ""
+    Modals.status(page == 1 and (search ~= "" and _("Searching ReaderBackdrop...")
         or wallpapers and _("Loading wallpapers...") or _("Loading screensavers..."))
         or wallpapers and _("Loading more wallpapers...") or _("Loading more screensavers..."))
     UIManager:forceRePaint()
-    local ok, data = self.client:load_readerbackdrop(page, query, tag, sort_by, collection)
+    local ok, data = self.client:load_readerbackdrop(page, search, tag, sort_by, collection)
     Modals.close_status()
     state.loading = false
     if not ok then
         Modals.info_for(_("Could not load ReaderBackdrop: ") .. tostring(data), Constants.PACKAGE_ERROR_NOTICE_SECONDS)
+        return false
+    end
+    local loaded, packages, err = self:load_packages(false, true)
+    if not loaded then
+        Modals.info_for(_("Could not load packages: ") .. tostring(err), Constants.PACKAGE_ERROR_NOTICE_SECONDS)
         return false
     end
     data = type(data) == "table" and data or {}
@@ -2900,8 +2892,8 @@ function App:load_readerbackdrop_page(page, query)
     state.total = total and total >= 0 and total or nil
     state.query = query
     state.loaded_tag = tag
-    state.loaded_collection = collection
     state.loaded_sort = sort_by
+    state.loaded_collection = collection
     if type(data.package_ids) == "table" then
         state.package_ids = page == 1 and {} or state.package_ids or {}
         for _i, id in ipairs(data.package_ids) do state.package_ids[id] = true end
@@ -2915,11 +2907,6 @@ function App:load_readerbackdrop_page(page, query)
             state.wallpaper_total = state.total
         end
     end
-    local loaded, packages, err = self:load_packages(false, true)
-    if not loaded then
-        Modals.info_for(_("Could not load packages: ") .. tostring(err), Constants.PACKAGE_ERROR_NOTICE_SECONDS)
-        return false
-    end
     self.state.packages = packages
     return true
 end
@@ -2927,8 +2914,7 @@ end
 function App:load_more_readerbackdrop()
     if self.state.page == "readerbackdrop_groups" then
         local groups = self.state.readerbackdrop.groups
-        if groups.page >= groups.total_pages then return false end
-        return self:show_readerbackdrop_groups(groups.kind, groups.page + 1)
+        return self:show_readerbackdrop_groups(groups.kind, groups.page + 1, self.state.filters.readerbackdrop)
     end
     local query = self:readerbackdrop_query()
     if query == nil or not self:has_readerbackdrop() then return false end
@@ -3360,10 +3346,10 @@ function App:go_back()
     elseif page == "category_details" then
         local state = self.state.readerbackdrop or {}
         local groups = state.groups
-        if groups and self.state.current_category
-                and (self.state.current_category.id == "screensavers" or self.state.current_category.id == "wallpapers")
+        local category = self.state.current_category or {}
+        if groups and category.id == "screensavers"
                 and (groups.kind == "collections" and (state.collection or "") ~= ""
-                    or groups.kind == "tags" and self.state.current_category.id == "screensavers" and (state.tag or "") ~= "") then
+                    or groups.kind == "tags" and (state.tag or "") ~= "") then
             self:show_readerbackdrop_group_list()
         else
             self:show_categories()
@@ -3420,12 +3406,11 @@ function App:sorted_repos(repos)
 end
 
 function App:set_filter(kind, value)
-    self.state.filters[kind] = value or ""
     if kind == "readerbackdrop" then
-        self:reset_scroll(self:scroll_key())
-        self:show_readerbackdrop_group_list()
+        self:show_readerbackdrop_groups(self.state.readerbackdrop.groups.kind, 1, value)
         return
     end
+    self.state.filters[kind] = value or ""
     if kind == "categories" then
         self:reset_scroll("categories")
     elseif kind == "category" and self.state.current_category then
@@ -3440,6 +3425,7 @@ function App:set_filter(kind, value)
                 or self.state.current_category.id == "wallpapers"))
             or (kind == "source" and self.state.current_repo
                 and self.state.current_repo.name == Constants.REPO_READERBACKDROP_NAME) then
+        -- The API cannot search a collection: its loaded images are filtered.
         if readerbackdrop_collection(self.state) == "" then
             self:load_readerbackdrop_page(1, self.state.filters[kind])
         end
@@ -3456,12 +3442,24 @@ function App:set_filter(kind, value)
 end
 
 function App:set_sort(kind, value)
-    self.state.sorts[kind] = value or (kind == "readerbackdrop" and "count" or kind == "search" and "published_at_desc" or "stars")
+    value = value or (kind == "readerbackdrop" and "count" or kind == "readerbackdrop_collections" and "likes"
+        or kind == "search" and "published_at_desc" or "stars")
+    local groups = kind == "readerbackdrop" and "tags" or kind == "readerbackdrop_collections" and "collections"
+    if groups then
+        -- Load more pages the open list: it keeps its sort unless the new first page loads.
+        local previous = self.state.sorts[kind]
+        self.state.sorts[kind] = value
+        if self:show_readerbackdrop_groups(groups, 1, self.state.filters.readerbackdrop) then
+            App.save_setting("sorts", self.state.sorts)
+        else
+            self.state.sorts[kind] = previous
+        end
+        return
+    end
+    self.state.sorts[kind] = value
     App.save_setting("sorts", self.state.sorts)
     self:reset_scroll(self:scroll_key())
-    if kind == "readerbackdrop" then
-        self:show_readerbackdrop_group_list()
-    elseif kind == "installed" or kind == "installed_images" then
+    if kind == "installed" or kind == "installed_images" then
         self:show_installed()
     elseif kind == "sources" then
         self:show_sources()
@@ -3504,15 +3502,54 @@ function App:prompt_installed_category_filter()
 end
 
 function App:prompt_sort(kind)
-    local current = self.state.sorts[kind] or (kind == "readerbackdrop" and "count" or kind == "search" and "published_at_desc" or "stars")
+    local current = self.state.sorts[kind] or (kind == "readerbackdrop" and "count" or kind == "readerbackdrop_collections" and "likes"
+        or kind == "search" and "published_at_desc" or "stars")
     local title = kind == "sources" and _("Sort sources") or _("Sort packages")
-    if kind == "readerbackdrop" then
-        title = self.state.readerbackdrop.groups.kind == "tags" and _("Sort tags") or _("Sort collections")
-    end
     local function selected(key)
         return function() return current == key end
     end
-    if kind == "installed" or kind == "installed_images" or kind == "sources" or kind == "readerbackdrop" then
+    if kind == "readerbackdrop" then
+        Modals.actions(_("Sort tags"), {
+            {
+                icon = "wallpaper",
+                text = _("Most images"),
+                checked_func = selected("count"),
+                callback = function() self:set_sort(kind, "count") end,
+            },
+            {
+                icon = "sort_asc",
+                text = _("Name (A-Z)"),
+                checked_func = selected("name_asc"),
+                callback = function() self:set_sort(kind, "name_asc") end,
+            },
+        }, { show_cancel = false, align = "left" })
+        return
+    end
+    if kind == "readerbackdrop_collections" then
+        -- The orders ReaderBackdrop offers; the API cannot sort by name or size.
+        Modals.actions(_("Sort collections"), {
+            {
+                icon = "star",
+                text = _("Most liked"),
+                checked_func = selected("likes"),
+                callback = function() self:set_sort(kind, "likes") end,
+            },
+            {
+                icon = "wallabag",
+                text = _("Most followed"),
+                checked_func = selected("follows"),
+                callback = function() self:set_sort(kind, "follows") end,
+            },
+            {
+                icon = "date",
+                text = _("Newest"),
+                checked_func = selected("newest"),
+                callback = function() self:set_sort(kind, "newest") end,
+            },
+        }, { show_cancel = false, align = "left" })
+        return
+    end
+    if kind == "installed" or kind == "installed_images" or kind == "sources" then
         local rows = {
             {
                 icon = "sort_asc",
@@ -3527,14 +3564,6 @@ function App:prompt_sort(kind)
                 callback = function() self:set_sort(kind, "name_desc") end,
             },
         }
-        if kind == "readerbackdrop" then
-            table.insert(rows, {
-                icon = "wallpaper",
-                text = _("Most images"),
-                checked_func = selected("count"),
-                callback = function() self:set_sort(kind, "count") end,
-            })
-        end
         if kind == "installed" or kind == "installed_images" then
             table.insert(rows, {
                 icon = "date",

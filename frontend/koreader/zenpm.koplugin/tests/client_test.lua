@@ -226,25 +226,25 @@ end
 assert(client:load_readerbackdrop(2, "moon light", "minimalist", "createdAt", "library"))
 
 client.request = function(_i, method, path, body, timeout)
-    assert(method == "POST" and path == "/repo/refresh?readerbackdrop=categories")
-    assert(body == nil and timeout.total == 60)
+    assert(method == "POST" and path == "/repo/refresh?readerbackdrop=tags")
+    assert(body.page == 2 and body.search == "cat" and body.sort_by == "name" and timeout.total == 60)
     return true, {}
 end
-assert(client:readerbackdrop_categories())
+assert(client:readerbackdrop_tags(2, "cat", "name"))
 
 client.request = function(_i, method, path, body, timeout)
-    assert(method == "POST" and path == "/repo/refresh?readerbackdrop=collections&page=2")
-    assert(body == nil and timeout.total == 60)
+    assert(method == "POST" and path == "/repo/refresh?readerbackdrop=collections")
+    assert(body.page == 3 and body.search == "manga" and body.sort_by == "follows" and timeout.total == 60)
     return true, {}
 end
-assert(client:readerbackdrop_collections(2))
+assert(client:readerbackdrop_collections(3, "manga", "follows"))
 
 -- A rate limit reaches the user as the backend's sentence, with the wait.
 client.request = function()
     return false, "ZenPM backend returned HTTP 429: {...}", 429, {},
         '{"error":"ReaderBackdrop is limiting requests; try again in 2 minutes","retry_after":120}'
 end
-for _i, call in ipairs({ "load_readerbackdrop", "readerbackdrop_categories", "readerbackdrop_collections" }) do
+for _i, call in ipairs({ "load_readerbackdrop", "readerbackdrop_tags", "readerbackdrop_collections" }) do
     local loaded, load_error, load_code = client[call](client, 1)
     assert(not loaded and load_code == 429, call)
     assert(load_error == "ReaderBackdrop is limiting requests; try again in 2 minutes", call)
