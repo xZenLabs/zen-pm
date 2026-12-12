@@ -3007,6 +3007,17 @@ readerbackdrop_app.state.sorts.category = "published_at_asc"
 readerbackdrop_repaints = #restart_actions
 assert(App.load_more_readerbackdrop(readerbackdrop_app))
 assert(readerbackdrop_requests[5].page == 1 and readerbackdrop_requests[5].sort_by == "oldest")
+-- A page whose package list fails stays unloaded: Load more asks for it again.
+readerbackdrop_app.load_packages = function() return false, nil, "offline" end
+readerbackdrop_repaints = #restart_actions
+assert(not App.load_more_readerbackdrop(readerbackdrop_app) and modal_message == "Could not load packages: offline")
+assert(readerbackdrop_requests[6].page == 2 and readerbackdrop_app.state.readerbackdrop.page == 1
+    and not readerbackdrop_app.state.readerbackdrop.package_ids["readerbackdrop-page2"])
+readerbackdrop_app.load_packages = function() return true, {} end
+readerbackdrop_repaints = #restart_actions
+assert(App.load_more_readerbackdrop(readerbackdrop_app))
+assert(readerbackdrop_requests[7].page == 2 and readerbackdrop_app.state.readerbackdrop.page == 2
+    and readerbackdrop_app.state.readerbackdrop.package_ids["readerbackdrop-page2"])
 
 do (function()
     -- Tags and collections are paged and searched by the backend, in its order.
@@ -3034,14 +3045,18 @@ do (function()
         return true, { tags = { { name = "quote" }, { name = "Zen-Wallpaper", imageCount = 10 }, { name = "zebra", imageCount = 2 } },
             page = 2, total_pages = 2 }
     end
+    local function fetch_collections(_i, page, query, sort_by)
+        table.insert(collection_requests, { page = page, query = query, sort_by = sort_by })
+        if query == "none" then return true, { collections = {}, page = 1, total_pages = 0 } end
+        if page == 2 then
+            return true, { collections = { { id = "sketches", name = "Sketches", imageCount = 5 } }, page = 2, total_pages = 2 }
+        end
+        return true, { collections = { { id = "library", name = "Library", imageCount = 3 }, { id = "", name = "Broken" } },
+            page = 1, total_pages = query == "" and 1 or 2 }
+    end
     browser.client = {
         readerbackdrop_tags = fetch_tags,
-        readerbackdrop_collections = function(_i, page, query, sort_by)
-            table.insert(collection_requests, { page = page, query = query, sort_by = sort_by })
-            if query ~= "" then return true, { collections = {}, page = 1, total_pages = 0 } end
-            return true, { collections = { { id = "library", name = "Library", imageCount = 3 }, { id = "", name = "Broken" } },
-                page = 1, total_pages = 1 }
-        end,
+        readerbackdrop_collections = fetch_collections,
         load_readerbackdrop = function(_i, page, query, tag, sort_by, collection)
             table.insert(image_requests, { page = page, query = query, tag = tag, sort_by = sort_by, collection = collection })
             if tag == "zen-wallpaper" then
@@ -3124,13 +3139,27 @@ do (function()
     assert(collection_requests[2].page == 1 and collection_requests[2].sort_by == "follows"
         and state.page == "readerbackdrop_groups" and names() == "All,Library")
     assert(App:new({}).state.sorts.readerbackdrop_collections == "follows")
+    browser:set_filter("readerbackdrop", "lib")
+    assert(names() == "Library,Load more collections")
+    -- A sort whose first page fails keeps the open list and its sort for Load more.
+    state.scroll[browser:scroll_key()] = 300
+    browser.client.readerbackdrop_collections = function() return false, "offline" end
+    browser:set_sort("readerbackdrop_collections", "newest")
+    assert(modal_message == "Could not load collections: offline" and state.sorts.readerbackdrop_collections == "follows")
+    assert(names() == "Library,Load more collections" and state.scroll[browser:scroll_key()] == 300)
+    browser.client.readerbackdrop_collections = fetch_collections
+    assert(browser:load_more_readerbackdrop())
+    local more = collection_requests[#collection_requests]
+    assert(more.page == 2 and more.query == "lib" and more.sort_by == "follows")
+    assert(names() == "Library,Sketches" and state.scroll[browser:scroll_key()] == 300)
     settings.sorts.readerbackdrop_collections = "name_asc"
     assert(App:new({}).state.sorts.readerbackdrop_collections == "likes")
     browser:set_sort("readerbackdrop_collections", "likes")
     browser:prompt_filter("readerbackdrop")
     assert(modal_title == "Search collections")
     browser:set_filter("readerbackdrop", "none")
-    assert(names() == "" and collection_requests[4].query == "none" and collection_requests[4].sort_by == "likes")
+    assert(names() == "" and collection_requests[#collection_requests].query == "none"
+        and collection_requests[#collection_requests].sort_by == "likes")
     browser:set_filter("readerbackdrop", "")
     browser:set_readerbackdrop_collection(state.visible_packages[2])
     assert(state.page == "category_details" and state.readerbackdrop.collection == "library"
@@ -3139,13 +3168,14 @@ do (function()
     assert(request.collection == "library" and request.sort_by == "downloads" and request.tag == "")
     assert(names() == "Old")
     -- The API cannot search or sort a collection's images: the loaded ones are.
-    assert(browser:load_more_readerbackdrop())
-    assert(image_requests[before + 2].page == 2 and image_requests[before + 2].collection == "library")
-    assert(names() == "New,Old")
     browser:set_filter("category", "New")
-    assert(#image_requests == before + 2 and names() == "New")
+    assert(#image_requests == before + 1 and names() == "")
+    assert(browser:load_more_readerbackdrop())
+    assert(image_requests[before + 2].page == 2 and image_requests[before + 2].collection == "library"
+        and image_requests[before + 2].query == "")
+    assert(names() == "New")
     browser:set_filter("category", "")
-    assert(not browser:load_more_readerbackdrop())
+    assert(names() == "New,Old" and not browser:load_more_readerbackdrop())
     browser:go_back()
     assert(state.page == "readerbackdrop_groups" and names() == "All,Library")
     browser:go_back()

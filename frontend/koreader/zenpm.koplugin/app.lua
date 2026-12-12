@@ -2867,15 +2867,21 @@ function App:load_readerbackdrop_page(page, query)
     end
     state.loading = true
     local wallpapers = tag == "zen-wallpaper"
-    Modals.status(page == 1 and (query ~= "" and _("Searching ReaderBackdrop...")
+    local search = collection == "" and query or ""
+    Modals.status(page == 1 and (search ~= "" and _("Searching ReaderBackdrop...")
         or wallpapers and _("Loading wallpapers...") or _("Loading screensavers..."))
         or wallpapers and _("Loading more wallpapers...") or _("Loading more screensavers..."))
     UIManager:forceRePaint()
-    local ok, data = self.client:load_readerbackdrop(page, query, tag, sort_by, collection)
+    local ok, data = self.client:load_readerbackdrop(page, search, tag, sort_by, collection)
     Modals.close_status()
     state.loading = false
     if not ok then
         Modals.info_for(_("Could not load ReaderBackdrop: ") .. tostring(data), Constants.PACKAGE_ERROR_NOTICE_SECONDS)
+        return false
+    end
+    local loaded, packages, err = self:load_packages(false, true)
+    if not loaded then
+        Modals.info_for(_("Could not load packages: ") .. tostring(err), Constants.PACKAGE_ERROR_NOTICE_SECONDS)
         return false
     end
     data = type(data) == "table" and data or {}
@@ -2900,11 +2906,6 @@ function App:load_readerbackdrop_page(page, query)
         elseif tag == "zen-wallpaper" then
             state.wallpaper_total = state.total
         end
-    end
-    local loaded, packages, err = self:load_packages(false, true)
-    if not loaded then
-        Modals.info_for(_("Could not load packages: ") .. tostring(err), Constants.PACKAGE_ERROR_NOTICE_SECONDS)
-        return false
     end
     self.state.packages = packages
     return true
@@ -3441,15 +3442,24 @@ function App:set_filter(kind, value)
 end
 
 function App:set_sort(kind, value)
-    self.state.sorts[kind] = value or (kind == "readerbackdrop" and "count" or kind == "readerbackdrop_collections" and "likes"
+    value = value or (kind == "readerbackdrop" and "count" or kind == "readerbackdrop_collections" and "likes"
         or kind == "search" and "published_at_desc" or "stars")
+    local groups = kind == "readerbackdrop" and "tags" or kind == "readerbackdrop_collections" and "collections"
+    if groups then
+        -- Load more pages the open list: it keeps its sort unless the new first page loads.
+        local previous = self.state.sorts[kind]
+        self.state.sorts[kind] = value
+        if self:show_readerbackdrop_groups(groups, 1, self.state.filters.readerbackdrop) then
+            App.save_setting("sorts", self.state.sorts)
+        else
+            self.state.sorts[kind] = previous
+        end
+        return
+    end
+    self.state.sorts[kind] = value
     App.save_setting("sorts", self.state.sorts)
     self:reset_scroll(self:scroll_key())
-    if kind == "readerbackdrop" then
-        self:show_readerbackdrop_groups("tags", 1, self.state.filters.readerbackdrop)
-    elseif kind == "readerbackdrop_collections" then
-        self:show_readerbackdrop_groups("collections", 1, self.state.filters.readerbackdrop)
-    elseif kind == "installed" or kind == "installed_images" then
+    if kind == "installed" or kind == "installed_images" then
         self:show_installed()
     elseif kind == "sources" then
         self:show_sources()
