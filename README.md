@@ -267,8 +267,8 @@ unsigned or plain-HTTP repositories accordingly. See the
 
 ## Build and develop
 
-Building requires Go 1.26.11+. The 32-bit ARM e-reader binaries use a
-separately bootstrapped, patched Go 1.26.11 toolchain for old-kernel
+Building requires Go 1.26.12+. The 32-bit ARM e-reader binaries use a
+separately bootstrapped, patched Go 1.26.12 toolchain for old-kernel
 compatibility. Builds use the SemVer version already in
 `VERSION` and overwrite the prior `dist/` artifacts. Update `VERSION` and
 `frontend/koreader/zenpm.koplugin/_meta.lua` together only when preparing a new

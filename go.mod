@@ -1,6 +1,6 @@
 module github.com/xZenLabs/zen-pm
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/mattn/go-sqlite3 v1.14.22
