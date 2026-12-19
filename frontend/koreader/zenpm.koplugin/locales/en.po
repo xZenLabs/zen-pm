@@ -747,9 +747,6 @@ msgstr "Installing..."
 msgid "Please wait..."
 msgstr "Please wait..."
 
-msgid "Show queue"
-msgstr "Show queue"
-
 msgid "Waiting for the book to close..."
 msgstr "Waiting for the book to close..."
 

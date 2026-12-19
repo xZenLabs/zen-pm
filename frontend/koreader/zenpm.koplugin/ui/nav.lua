@@ -110,12 +110,18 @@ function Nav.draw_progress_banner(view, bb, x, y, w, h, progress, repaint)
     local bar_y = y + h - Theme.scale(PROGRESS_PAD_Y) - bar_h
     local text_h = bar_y - Theme.scale(PROGRESS_BAR_GAP) - top
 
-    -- The chevron says a tap opens more, as on the queue banner.
-    local chevron_s = Theme.scale(28)
-    local right = x + w - pad - chevron_s
-    P.image(bb, Images.asset("chevron.up.svg"), right, top + math.floor((text_h - chevron_s) / 2),
-        chevron_s, chevron_s, { is_icon = true })
-    right = right - Theme.scale(12)
+    -- The cancel button: an X in a square as tall as the banner, so it is
+    -- easy to hit. The rest of the banner opens the queue.
+    local right = x + w - pad
+    local close_x, close_w
+    if progress.cancellable then
+        local close_s = Theme.scale(28)
+        close_w = close_s + pad * 2
+        close_x = x + w - close_w
+        P.image(bb, Images.asset("close.svg"), close_x + pad, top + math.floor((text_h - close_s) / 2),
+            close_s, close_s, { is_icon = true })
+        right = close_x - Theme.scale(4)
+    end
     if progress.percent then
         local percent_text = tostring(progress.percent) .. "%"
         local percent_w = P.text_size(percent_text, w, "default", { bold = true }).w
@@ -137,9 +143,15 @@ function Nav.draw_progress_banner(view, bb, x, y, w, h, progress, repaint)
             math.floor((bar_h - border * 2) / 2))
     end
     if repaint then return end
-    local callback = function() view.app:show_package_progress_actions() end
-    P.hit(view, x, y, w, h, callback, "progress-banner")
-    P.focus_control(view, bb, "progress-banner", x, y, w, h, callback, { focus_type = "queue_banner" })
+    local body_w = close_x and close_x - x or w
+    local callback = function() view.app:show_package_progress_queue() end
+    P.hit(view, x, y, body_w, h, callback, "progress-banner")
+    P.focus_control(view, bb, "progress-banner", x, y, body_w, h, callback, { focus_type = "queue_banner" })
+    if close_x then
+        local cancel = function() view.app:cancel_package_progress() end
+        P.hit(view, close_x, y, close_w, h, cancel, "progress-banner-cancel")
+        P.focus_control(view, bb, "progress-banner-cancel", close_x, y, close_w, h, cancel)
+    end
 end
 
 return Nav

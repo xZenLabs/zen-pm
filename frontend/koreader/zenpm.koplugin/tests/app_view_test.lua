@@ -639,6 +639,21 @@ do
     AppView.repaint_progress_banner(banner_view)
     assert(#drawn == 2 and dirty == nil, "a dialog on top is not painted over")
 
+    -- The cancel button appearing or going lays the page out again, so its
+    -- hitbox follows it.
+    UIManager.getTopmostVisibleWidget = function() return banner_view end
+    progress = { title = "Installing A", detail = "Downloading", key = "1|x", cancellable = true }
+    AppView.repaint_progress_banner(banner_view)
+    assert(refreshed == 1 and #drawn == 2)
+    AppView.paintTo(banner_view, {}, 0, 0)
+    assert(banner_view._progress_banner_rect.cancellable)
+    AppView.repaint_progress_banner(banner_view)
+    assert(refreshed == 1 and drawn[#drawn].repaint)
+    progress = { title = "Installing A", detail = "Cancelling...", key = "3" }
+    AppView.repaint_progress_banner(banner_view)
+    assert(refreshed == 2)
+    refreshed = 0
+
     -- The banner going away lays the page out again.
     progress = nil
     AppView.repaint_progress_banner(banner_view)

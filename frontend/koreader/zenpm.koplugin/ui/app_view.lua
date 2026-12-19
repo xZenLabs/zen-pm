@@ -612,7 +612,7 @@ function AppView:onClose()
 end
 
 function AppView:_draw_progress_banner(bb, x, y, w, h, progress)
-    self._progress_banner_rect = { x = x, y = y, w = w, h = h }
+    self._progress_banner_rect = { x = x, y = y, w = w, h = h, cancellable = progress.cancellable }
     Nav.draw_progress_banner(self, bb, x, y, w, h, progress)
 end
 
@@ -633,8 +633,9 @@ end
 function AppView:repaint_progress_banner()
     local rect = self._progress_banner_rect
     local progress = self.app:package_progress_view()
-    if not rect or not progress then
-        -- The banner appears, goes, or was not drawn yet: lay out again.
+    if not rect or not progress or rect.cancellable ~= progress.cancellable then
+        -- The banner, or its cancel button and the hitbox under it, appears
+        -- or goes, or the banner was not drawn yet: lay out again.
         return self:refresh()
     end
     if not view_on_top(self) then return end

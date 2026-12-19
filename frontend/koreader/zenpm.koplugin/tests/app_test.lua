@@ -3657,7 +3657,7 @@ do
         assert(result[1] == false and result[2] == "Cancelled." and result[3].cancelled)
         assert(not polled.busy)
 
-        -- The banner's actions offer both cancels while more follow.
+        -- The banner's X asks which to cancel while more follow.
         local cancel_requests = {}
         local cancel_reply = { status = "running", cancel_requested = true }
         local app = setmetatable({
@@ -3675,10 +3675,18 @@ do
         assert(App.package_progress_view(app).title == "Queue 1/3: Installing Reader")
         local buttons = App.queue_cancel_buttons(app, op, batch)
         assert(#buttons == 2 and buttons[1].text == "Cancel this" and buttons[2].text == "Cancel all")
+        assert(App.package_progress_view(app).cancellable)
         modal_rows = nil
-        App.show_package_progress_actions(app)
-        assert(#modal_rows == 3 and modal_rows[1].text == "Cancel this" and modal_rows[3].text == "Show queue")
+        App.cancel_package_progress(app)
+        assert(#modal_rows == 2 and modal_rows[1].text == "Cancel this" and modal_rows[2].text == "Cancel all")
         assert(modal_title == "Queue 1/3: Installing Reader")
+        assert(#cancel_requests == 0, "the X only asks while more are queued")
+        -- The rest of the banner opens the queue.
+        local queue_shown = false
+        app.queue_count = function() return 1 end
+        app.show_queue = function() queue_shown = true end
+        App.show_package_progress_queue(app)
+        assert(queue_shown)
         buttons[1].callback()
         assert(#cancel_requests == 1 and cancel_requests[1] == "op-8")
         assert(op.cancel_requested and not batch.stop_requested)
@@ -3690,6 +3698,7 @@ do
         assert(#cancel_requests == 1, "a cancelled action is not cancelled twice")
         assert(batch.stop_requested and App.queue_cancel_buttons(app, op, batch) == nil)
         assert(App.package_progress_view(app).detail == "Cancelling the queue...")
+        assert(not App.package_progress_view(app).cancellable, "nothing left to cancel: no X")
 
         -- The last action offers a single cancel; a step that is changing
         -- files finishes first.
@@ -3699,8 +3708,18 @@ do
         buttons = App.queue_cancel_buttons(app, op, batch)
         assert(#buttons == 1 and buttons[1].text == "Cancel")
         cancel_reply = { status = "running", cancel_requested = true, applying = true }
-        buttons[1].callback()
+        -- The X cancels the last action at once, without asking.
+        modal_rows = nil
+        App.cancel_package_progress(app)
+        assert(modal_rows == nil and #cancel_requests == 2 and cancel_requests[2] == "op-9")
         assert(App.package_progress_view(app).detail == "Finishing before it stops...")
+        -- ZenPM's own update cannot be cancelled: no X.
+        op = { name = "ZenPM", action = "update", operation_id = "op-z" }
+        App.set_package_progress(app, op, batch)
+        app.state.package_progress.no_cancel = true
+        assert(not App.package_progress_view(app).cancellable)
+        App.cancel_package_progress(app)
+        assert(#cancel_requests == 2)
         -- Without an operation id (an older backend) nothing is sent.
         batch = { operations = { {}, {} }, index = 1 }
         op = { name = "Reader", action = "install" }

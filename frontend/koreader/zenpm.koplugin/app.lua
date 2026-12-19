@@ -4584,12 +4584,15 @@ function App:package_progress_view()
     if progress.current and progress.current ~= "" and progress.stage then
         detail = tostring(progress.current) .. " · " .. detail
     end
+    -- The banner shows its cancel button while there is something to cancel.
+    local cancellable = not progress.no_cancel and App.queue_cancel_buttons(self, op, batch) ~= nil
     return {
         title = title,
         detail = detail,
         percent = percent,
         fill = fill,
-        key = title .. "|" .. tostring(progress.current or "") .. "|" .. step,
+        cancellable = cancellable,
+        key = title .. "|" .. tostring(progress.current or "") .. "|" .. step .. (cancellable and "|x" or ""),
     }
 end
 
@@ -4608,22 +4611,27 @@ function App:repaint_package_progress()
     end
 end
 
--- Tapping the banner: cancel what is running, or open the queue.
-function App:show_package_progress_actions()
+-- The banner's cancel button. A lone action is cancelled at once; while
+-- more are queued it asks whether to cancel just this one or all of them.
+function App:cancel_package_progress()
     local progress = self.state and self.state.package_progress
-    if not progress then return end
-    local rows = {}
-    if not progress.no_cancel then
-        for _i, button in ipairs(App.queue_cancel_buttons(self, progress.op, progress.batch) or {}) do
-            rows[#rows + 1] = button
-        end
+    if not progress or progress.no_cancel then return end
+    local op, batch = progress.op, progress.batch
+    local buttons = App.queue_cancel_buttons(self, op, batch)
+    if not buttons then return end
+    local remaining = type(batch) == "table" and type(batch.operations) == "table" and batch.index
+        and batch.index < #batch.operations
+    if not remaining then
+        buttons[1].callback()
+        return
     end
-    if self:queue_count() > 0 then
-        rows[#rows + 1] = { text = _("Show queue"), callback = function() self:show_queue() end }
-    end
-    if #rows == 0 then return end
     local shown = App.package_progress_view(self)
-    Modals.actions(shown and shown.title or _("Queue"), rows)
+    Modals.actions(shown and shown.title or _("Queue"), buttons)
+end
+
+-- Tapping the rest of the banner opens the queue.
+function App:show_package_progress_queue()
+    if self:queue_count() > 0 then self:show_queue() end
 end
 
 function App:package_action_failure_stats(op)
