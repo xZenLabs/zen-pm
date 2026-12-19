@@ -13,6 +13,12 @@ package.preload["json"] = function()
             if value == '{"error":"ReaderBackdrop is limiting requests; try again in 2 minutes","retry_after":120}' then
                 return { error = "ReaderBackdrop is limiting requests; try again in 2 minutes", retry_after = 120 }
             end
+            if value == '{"error":"No network connection. Turn on Wi-Fi, then try again.","detail":"lookup"}' then
+                return { error = "No network connection. Turn on Wi-Fi, then try again.", detail = "lookup" }
+            end
+            if value == '{"error":"The file is no longer on example.org (HTTP 404).","status":404}' then
+                return { error = "The file is no longer on example.org (HTTP 404).", status = 404 }
+            end
             if value == "<html>" then error("not JSON") end
             assert(value == '{"ok":true}')
             return { ok = true }
@@ -251,6 +257,27 @@ for _i, call in ipairs({ "load_readerbackdrop", "readerbackdrop_tags", "readerba
 end
 client.request = function() return false, "ZenPM backend returned HTTP 502: <html>", 502, {}, "<html>" end
 assert(select(2, client:load_readerbackdrop(1)) == "ZenPM backend returned HTTP 502: <html>")
+
+-- A README or release notes that could not be fetched reach the user as the
+-- backend's reason, with the website's HTTP status, not the backend's 502.
+for _i, call in ipairs({ "get_package_readme", "get_package_release_notes" }) do
+    client.request = function()
+        return false, "ZenPM backend returned HTTP 502: {...}", 502, {},
+            '{"error":"No network connection. Turn on Wi-Fi, then try again.","detail":"lookup"}'
+    end
+    local loaded, load_error, load_code = client[call](client, "reader")
+    assert(not loaded and load_code == nil, call)
+    assert(load_error == "No network connection. Turn on Wi-Fi, then try again.", call)
+    client.request = function()
+        return false, "ZenPM backend returned HTTP 502: {...}", 502, {},
+            '{"error":"The file is no longer on example.org (HTTP 404).","status":404}'
+    end
+    loaded, load_error, load_code = client[call](client, "reader")
+    assert(not loaded and load_code == 404 and load_error == "The file is no longer on example.org (HTTP 404).", call)
+    client.request = function() return false, "ZenPM backend returned HTTP 502: <html>", 502, {}, "<html>" end
+    loaded, load_error, load_code = client[call](client, "reader")
+    assert(load_error == "ZenPM backend returned HTTP 502: <html>" and load_code == 502, call)
+end
 
 local refresh_requests = {}
 client.request = function(_i, method, path, _j, timeout)

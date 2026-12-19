@@ -223,6 +223,7 @@ paths:
                 failed:
                   - name: ZenLabs
                     error: "fetch https://repo.zen-labs.org/manifest.json: HTTP GET https://repo.zen-labs.org/manifest.json returned 503 Service Unavailable"
+                    message: The server at repo.zen-labs.org is having problems (HTTP 503). Try again later.
                     status: 503
                 log: ""
   /koreader/plugins/scan:
@@ -443,7 +444,7 @@ paths:
         "404":
           $ref: "#/components/responses/TextError"
         "502":
-          $ref: "#/components/responses/TextError"
+          $ref: "#/components/responses/FetchError"
   /packages/{id}/releases:
     parameters:
       - $ref: "#/components/parameters/PackageId"
@@ -733,6 +734,19 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
           example:
             error: repo "my-repo" already exists
+    FetchError:
+      description: >-
+        Content that comes from another website could not be fetched. `error` says why in a sentence to show
+        the reader; `detail` is the full error for logs.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/FetchErrorResponse"
+          example:
+            error: No network connection. Turn on Wi-Fi, then try again.
+            detail: >-
+              README request: Get "https://repo.zen-labs.org/packages/koreader/reader/README.md": dial tcp:
+              lookup repo.zen-labs.org on 192.168.1.1:53: dial udp 192.168.1.1:53: connect: network is unreachable
     TextError:
       description: Plain-text error response emitted by legacy handlers.
       content:
@@ -876,7 +890,11 @@ components:
           example: ReaderBackdrop
         error:
           type: string
-          description: Why the repository could not be fetched.
+          description: Why the repository could not be fetched, with the full error chain.
+        message:
+          type: string
+          description: The same reason in a sentence to show the reader. Left out when ZenPM does not recognise the cause.
+          example: No network connection. Turn on Wi-Fi, then try again.
         status:
           type: integer
           description: HTTP status the repository answered with, when it answered.
@@ -1107,6 +1125,25 @@ components:
       properties:
         error:
           type: string
+    FetchErrorResponse:
+      type: object
+      required:
+        - error
+        - detail
+      properties:
+        error:
+          type: string
+          description: Why the content could not be fetched, in a sentence to show the reader.
+        detail:
+          type: string
+          description: The full error, for logs.
+        status:
+          type: integer
+          description: HTTP status the website answered with, when it answered.
+          example: 404
+        retry_after:
+          type: integer
+          description: Seconds to wait before asking again, when the website is limiting requests.
     ClientLogRequest:
       type: object
       required:

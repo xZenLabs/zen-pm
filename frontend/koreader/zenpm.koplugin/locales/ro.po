@@ -597,6 +597,12 @@ msgstr "Nu există README disponibil."
 msgid "No release notes available."
 msgstr "Nu sunt disponibile note de lansare."
 
+msgid "Could not load the README."
+msgstr "Nu s-a putut încărca README."
+
+msgid "Could not load the release notes."
+msgstr "Nu s-au putut încărca notele de lansare."
+
 msgid "No repositories configured."
 msgstr "Nu există depozite configurate."
 

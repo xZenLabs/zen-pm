@@ -597,6 +597,12 @@ msgstr "Keine README-Datei verfügbar."
 msgid "No release notes available."
 msgstr "Keine Versionshinweise verfügbar."
 
+msgid "Could not load the README."
+msgstr "README konnte nicht geladen werden."
+
+msgid "Could not load the release notes."
+msgstr "Versionshinweise konnten nicht geladen werden."
+
 msgid "No repositories configured."
 msgstr "Keine Repositorys konfiguriert."
 

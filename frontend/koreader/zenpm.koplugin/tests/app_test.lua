@@ -902,6 +902,9 @@ local failed_release = {
 App.load_package_release_notes(failed_release_app, failed_release)
 assert(failed_release.release_notes == "")
 assert(failed_release.release_notes_error_code == 404)
+assert(failed_release.release_notes_error == "ZenPM backend returned HTTP 502: README request returned HTTP 404")
+-- A failure is not kept: once the network is back, the next visit loads them.
+assert(next(failed_release_app.state.release_notes_cache) == nil)
 assert(logged_warnings[#logged_warnings]:find("could not load release notes", 1, true))
 
 local failed_readme_app = {
@@ -928,6 +931,7 @@ local failed_readme_app = {
 }
 App.show_package_details(failed_readme_app, "reader")
 assert(failed_readme_app.state.current_package.readme_error_code == nil)
+assert(failed_readme_app.state.current_package.readme_error == "connection timed out")
 assert(failed_readme_app.state.readme_cache.reader == nil)
 assert(logged_warnings[#logged_warnings]:find("could not load README", 1, true))
 assert(zenpm_versions[1].tag_name == "v1.2.3")
@@ -1076,6 +1080,24 @@ refreshed_app.load_packages = function() return true, { {}, {} } end
 App.refresh_repos(refreshed_app)
 assert(next(refreshed_app.state.readme_cache) == nil)
 assert(modal_message == "Updated: 2 packages\nCould not refresh repositories: ReaderBackdrop (HTTP 403), Offline")
+
+-- Without a network every source fails for one reason: say it once, after the names.
+do
+local offline_reason = "No network connection. Turn on Wi-Fi, then try again."
+refreshed_app.client.refresh_repos = function()
+    return true, {
+        ok = true, partial = true,
+        failed = {
+            { name = "ZenLabs", error = "lookup repo.zen-labs.org", message = offline_reason },
+            { name = "KindleForge", error = "lookup kindleforge", message = offline_reason },
+            { name = "ReaderBackdrop", status = 503, message = "The server at example.org is having problems (HTTP 503). Try again later." },
+        },
+    }
+end
+App.refresh_repos(refreshed_app)
+assert(modal_message == "Updated: 2 packages\nCould not refresh repositories: ZenLabs, KindleForge, ReaderBackdrop\n"
+    .. offline_reason .. "\nThe server at example.org is having problems (HTTP 503). Try again later.")
+end
 
 local open_refreshes = 0
 local open_catalog_reloads = 0

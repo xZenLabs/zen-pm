@@ -427,8 +427,22 @@ function Client:get_package_assets(id)
     return self:request("GET", "/packages/" .. url_encode(id) .. "/assets", nil)
 end
 
+-- A README or release notes come from another website. When it cannot be
+-- fetched, the backend says why in a sentence, and gives the HTTP status the
+-- website answered, if any: return those, not its own HTTP 502.
+local function content_error(ok, data, code, headers, body)
+    if not ok then
+        local decoded, details = pcall(JSON.decode, body or "")
+        if decoded and type(details) == "table" and type(details.error) == "string" and details.error ~= "" then
+            data = details.error
+            code = tonumber(details.status)
+        end
+    end
+    return ok, data, code, headers
+end
+
 function Client:get_package_readme(id)
-    return self:request("GET", "/packages/" .. url_encode(id) .. "/readme", nil, PACKAGE_README_TIMEOUT)
+    return content_error(self:request("GET", "/packages/" .. url_encode(id) .. "/readme", nil, PACKAGE_README_TIMEOUT))
 end
 
 function Client:get_package_release_notes(id, prerelease)
@@ -436,7 +450,7 @@ function Client:get_package_release_notes(id, prerelease)
     if prerelease then
         path = path .. "?prerelease=1"
     end
-    return self:request("GET", path, nil, PACKAGE_RELEASES_TIMEOUT)
+    return content_error(self:request("GET", path, nil, PACKAGE_RELEASES_TIMEOUT))
 end
 
 function Client:get_package_releases(id, direct_github)

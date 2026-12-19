@@ -615,6 +615,12 @@ msgstr "No README available."
 msgid "No release notes available."
 msgstr "No release notes available."
 
+msgid "Could not load the README."
+msgstr "Could not load the README."
+
+msgid "Could not load the release notes."
+msgstr "Could not load the release notes."
+
 msgid "No repositories configured."
 msgstr "No repositories configured."
 

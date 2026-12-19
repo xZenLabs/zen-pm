@@ -19,7 +19,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 	"github.com/xZenLabs/zen-pm/internal/log"
 	"github.com/xZenLabs/zen-pm/internal/maintenance"
 	"github.com/xZenLabs/zen-pm/internal/pkg"
@@ -910,14 +909,7 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 // writeSourceError passes a source's rate limit on to the client as a 429 with
 // the wait, so it can tell "try again later" from a broken source.
 func writeSourceError(w http.ResponseWriter, err error) {
-	var limited *repo.RateLimitedError
-	if errors.As(err, &limited) {
-		seconds := int((limited.RetryAfter() + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{"error": limited.Error(), "retry_after": seconds})
-		return
-	}
-	writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	writeFetchError(w, err, "")
 }
 
 // refreshResult names the repositories a refresh could not fetch. When others
@@ -928,11 +920,14 @@ func refreshResult(err error) map[string]interface{} {
 	if errors.As(err, &failure) {
 		failed := make([]map[string]interface{}, 0, len(failure.Failed))
 		for _, source := range failure.Failed {
+			explained := describeFetchError(source.Err, "")
 			item := map[string]interface{}{"name": source.Name, "error": source.Err.Error()}
-			if status := (*httpdiag.StatusError)(nil); errors.As(source.Err, &status) {
-				item["status"] = status.StatusCode
-			} else if limited := (*repo.RateLimitedError)(nil); errors.As(source.Err, &limited) {
-				item["status"] = http.StatusTooManyRequests
+			// A cause ZenPM does not know stays out of the reader's way.
+			if explained.Explained {
+				item["message"] = explained.Message
+			}
+			if explained.Status != 0 {
+				item["status"] = explained.Status
 			}
 			failed = append(failed, item)
 		}
@@ -1429,7 +1424,7 @@ func (s *Server) handlePackagePreview(w http.ResponseWriter, r *http.Request, id
 		}
 		s.mu.Unlock()
 		if job.err != nil {
-			writeSourceError(w, job.err)
+			writeFetchError(w, job.err, entry.IconURL)
 			return
 		}
 		if job.transparent {
@@ -1552,7 +1547,8 @@ func (s *Server) handlePackageReadme(w http.ResponseWriter, r *http.Request, id 
 	}
 	document, err := releases.FetchReadmeDocument(readmeURL)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		log.Warnf("Could not load README for %s: %v", id, err)
+		writeFetchError(w, err, readmeURL)
 		return
 	}
 	response := map[string]interface{}{
@@ -1621,7 +1617,8 @@ func (s *Server) handlePackageReleaseNotes(w http.ResponseWriter, r *http.Reques
 	for _, notesURL := range notesURLs {
 		document, err := releases.FetchReadmeDocument(notesURL)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			log.Warnf("Could not load release notes for %s: %v", id, err)
+			writeFetchError(w, err, notesURL)
 			return
 		}
 		if baseURL == "" {

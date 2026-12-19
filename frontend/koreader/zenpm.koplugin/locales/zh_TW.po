@@ -597,6 +597,12 @@ msgstr "沒有可用的自述文件。"
 msgid "No release notes available."
 msgstr "沒有可用的發行說明。"
 
+msgid "Could not load the README."
+msgstr "無法載入 README。"
+
+msgid "Could not load the release notes."
+msgstr "無法載入發行說明。"
+
 msgid "No repositories configured."
 msgstr "尚未設定儲存庫。"
 

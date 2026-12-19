@@ -597,6 +597,12 @@ msgstr "No hay archivos LÉAME disponibles."
 msgid "No release notes available."
 msgstr "No hay notas de versión disponibles."
 
+msgid "Could not load the README."
+msgstr "No se pudo cargar el README."
+
+msgid "Could not load the release notes."
+msgstr "No se pudieron cargar las notas de versión."
+
 msgid "No repositories configured."
 msgstr "No hay repositorios configurados."
 

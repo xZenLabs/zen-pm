@@ -3208,7 +3208,8 @@ function App:show_package_details(requested_id, from_tab, force_reload, details_
             elseif not readme_ok then
                 local error_code = content_load_error_code(status_code, data)
                 log_content_load_error("README", cache_key, data, error_code)
-                cached = { error_code = error_code }
+                -- Not cached: the next visit tries again, e.g. once Wi-Fi is back.
+                cached = { error_code = error_code, error = tostring(data or "") }
             else
                 cached = {}
             end
@@ -3219,6 +3220,7 @@ function App:show_package_details(requested_id, from_tab, force_reload, details_
             pkg.readme_image_base_url = cached.image_base_url
             pkg.readme_image_refs = cached.image_refs
             pkg.readme_error_code = cached.error_code
+            pkg.readme_error = cached.error
         end
     end
     local selected_tab = "readme"
@@ -3269,7 +3271,8 @@ function App:load_package_release_notes(pkg)
         if not ok then
             local error_code = content_load_error_code(status_code, data)
             log_content_load_error("release notes", package_id, data, error_code)
-            cached = { error_code = error_code }
+            -- Not cached, like a failed README: the next visit tries again.
+            cached = { error_code = error_code, error = tostring(data or "") }
         else
             cached = type(data) == "table" and {
                 body = tostring(data.release_notes or ""),
@@ -3277,14 +3280,15 @@ function App:load_package_release_notes(pkg)
                 base_url = tostring(data.release_notes_base_url or ""),
                 image_base_url = tostring(data.release_notes_image_base_url or ""),
             } or {}
+            self.state.release_notes_cache[cache_key] = cached
         end
-        self.state.release_notes_cache[cache_key] = cached
     end
     pkg.release_notes = cached.body or ""
     pkg.release_notes_tag = cached.tag or ""
     pkg.release_notes_base_url = cached.base_url or ""
     pkg.release_notes_image_base_url = cached.image_base_url or ""
     pkg.release_notes_error_code = cached.error_code
+    pkg.release_notes_error = cached.error
 end
 
 function App:go_back_from_details()
@@ -4436,21 +4440,31 @@ function App:poll_package_action(op, attempt)
     end)
 end
 
--- Names the repositories a refresh response reports as unavailable, each with
--- the HTTP status its server answered, e.g. "ReaderBackdrop (HTTP 403)".
+-- Names the repositories a refresh response reports as unavailable, then on
+-- lines of their own the reasons the backend gave, each said once: with no
+-- network, every repository fails for the same one. A repository with no
+-- reason is named with the HTTP status its server answered, if any, e.g.
+-- "ReaderBackdrop (HTTP 403)"; a reason already gives it.
 local function unavailable_sources(response)
-    local names = {}
+    local names, reasons, seen = {}, {}, {}
     local failed = type(response) == "table" and response.failed
     for _i, source in ipairs(type(failed) == "table" and failed or {}) do
         if type(source) == "table" and source.name then
             local name = tostring(source.name)
-            if tonumber(source.status) then
+            local reason = Util.trim(tostring(source.message or ""))
+            if reason == "" and tonumber(source.status) then
                 name = name .. " (HTTP " .. tostring(source.status) .. ")"
             end
             names[#names + 1] = name
+            if reason ~= "" and not seen[reason] then
+                seen[reason] = true
+                reasons[#reasons + 1] = reason
+            end
         end
     end
-    return table.concat(names, ", ")
+    if #names == 0 then return "" end
+    if #reasons == 0 then return table.concat(names, ", ") end
+    return table.concat(names, ", ") .. "\n" .. table.concat(reasons, "\n")
 end
 
 function App:refresh_repos()

@@ -597,6 +597,12 @@ msgstr "README отсутствует."
 msgid "No release notes available."
 msgstr "Примечания к выпуску отсутствуют."
 
+msgid "Could not load the README."
+msgstr "Не удалось загрузить README."
+
+msgid "Could not load the release notes."
+msgstr "Не удалось загрузить примечания к выпуску."
+
 msgid "No repositories configured."
 msgstr "Репозитории не настроены."
 

@@ -597,6 +597,12 @@ msgstr "Không có README."
 msgid "No release notes available."
 msgstr "Không có ghi chú phát hành có sẵn."
 
+msgid "Could not load the README."
+msgstr "Không thể tải README."
+
+msgid "Could not load the release notes."
+msgstr "Không thể tải ghi chú phát hành."
+
 msgid "No repositories configured."
 msgstr "Chưa cấu hình kho nào."
 

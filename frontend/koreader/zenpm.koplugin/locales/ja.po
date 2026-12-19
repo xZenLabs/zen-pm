@@ -597,6 +597,12 @@ msgstr "利用可能な README はありません。"
 msgid "No release notes available."
 msgstr "リリースノートはありません。"
 
+msgid "Could not load the README."
+msgstr "READMEを読み込めませんでした。"
+
+msgid "Could not load the release notes."
+msgstr "リリースノートを読み込めませんでした。"
+
 msgid "No repositories configured."
 msgstr "リポジトリが設定されていません。"
 

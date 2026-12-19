@@ -597,6 +597,12 @@ msgstr "Není k dispozici žádný soubor README."
 msgid "No release notes available."
 msgstr "Nejsou k dispozici žádné poznámky k vydání."
 
+msgid "Could not load the README."
+msgstr "Nepodařilo se načíst README."
+
+msgid "Could not load the release notes."
+msgstr "Nepodařilo se načíst poznámky k vydání."
+
 msgid "No repositories configured."
 msgstr "Nejsou nastavena žádná úložiště."
 
