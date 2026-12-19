@@ -226,7 +226,8 @@ local icon_aliases = {
 }
 
 function Images.custom_icon(name)
-    local IconPacks = package.loaded["common/icon_packs"]
+    -- ZenOS 5.0 module name, then the one earlier releases use.
+    local IconPacks = package.loaded["common/ui/icons/icon_packs"] or package.loaded["common/icon_packs"]
     if not IconPacks then return nil end
     local dir = IconPacks.getActivePackDirectory()
     if not dir and ok_datastorage and DataStorage.getFullDataDir then

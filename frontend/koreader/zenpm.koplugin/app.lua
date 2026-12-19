@@ -1435,7 +1435,8 @@ function App:prompt_installed_icon_packs(operations, on_done)
     local zen_pkg = Models.find_package(self.state.packages, "zen-ui")
     local zen = zen_pkg and not self:package_disabled(zen_pkg)
         and koreader_plugin_instance(zen_pkg) or nil
-    local IconPacks = package.loaded["common/icon_packs"]
+    -- ZenOS 5.0 module name, then the one earlier releases use.
+    local IconPacks = package.loaded["common/ui/icons/icon_packs"] or package.loaded["common/icon_packs"]
     if not (zen and type(zen.config) == "table" and type(zen.saveConfig) == "function"
         and type(IconPacks) == "table" and type(IconPacks.scan) == "function") then
         return false
