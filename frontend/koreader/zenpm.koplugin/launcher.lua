@@ -1,3 +1,5 @@
+local Settings = require("zenpm_settings")
+
 local Launcher = {
     app = nil,
 }
@@ -35,9 +37,9 @@ function Launcher.open(plugin)
     return true
 end
 
+-- Checks the flag without loading the app, which is slow to load.
 function Launcher.open_after_restart(plugin)
-    local App = app_module()
-    if not App.consume_reopen_after_restart() then return false end
+    if not Settings.consume_reopen_after_restart() then return false end
     return Launcher.open(plugin)
 end
 

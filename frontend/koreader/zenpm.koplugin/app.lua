@@ -62,44 +62,11 @@ local function log_update_failure(app, detail)
     end
 end
 
--- Persist UI preferences in our own config file inside
--- the ZenPM state dir, kept separate from KOReader's global settings.
-local config_settings = nil
-
-local function open_config()
-    if config_settings then return config_settings end
-    local ok_ls, LuaSettings = pcall(require, "luasettings")
-    if not (ok_ls and LuaSettings) then return nil end
-    local ok_home, home = pcall(function() return Daemon:state_home() end)
-    if not (ok_home and type(home) == "string" and home ~= "") then return nil end
-    local ok_open, settings = pcall(function()
-        return LuaSettings:open(home .. "/config.lua")
-    end)
-    if not ok_open or not settings then return nil end
-    config_settings = settings
-    return config_settings
-end
-
-function App.load_setting(key, default)
-    local settings = open_config()
-    if not settings then return default end
-    local value = settings:readSetting(key)
-    if value == nil then return default end
-    return value
-end
-
-function App.save_setting(key, value)
-    local settings = open_config()
-    if not settings then return end
-    settings:saveSetting(key, value)
-    settings:flush()
-end
-
-function App.consume_reopen_after_restart()
-    if not App.load_setting("reopen_after_restart", false) then return false end
-    App.save_setting("reopen_after_restart", false)
-    return true
-end
+-- UI preferences live in ZenPM's own config file (zenpm_settings).
+local Settings = require("zenpm_settings")
+App.load_setting = Settings.load
+App.save_setting = Settings.save
+App.consume_reopen_after_restart = Settings.consume_reopen_after_restart
 
 function App:defer_font_uninstall(pkg, asset)
     local pending = App.load_setting("pending_font_uninstalls", {})

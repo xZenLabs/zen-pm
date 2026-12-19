@@ -12,9 +12,11 @@ package.preload["app"] = function()
         end,
     }
 end
+package.preload["zenpm_settings"] = function()
+    return { consume_reopen_after_restart = function() return reopen_after_restart end }
+end
 package.preload["zenpm_app"] = function()
     return {
-        consume_reopen_after_restart = function() return reopen_after_restart end,
         new = function()
             return {
                 show = function() shown = shown + 1 end,
