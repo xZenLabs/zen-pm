@@ -220,6 +220,14 @@ client.request = function(_i, method, path, body, timeout)
 end
 assert(client:package_operation("op 1", poll_timeout))
 
+client.request = function(_i, method, path, body)
+    assert(method == "POST")
+    assert(path == "/package-operations/op%201/cancel")
+    assert(body == nil)
+    return true, { status = "running", cancel_requested = true }
+end
+assert(client:cancel_package_operation("op 1"))
+
 client.request = function(_i, method, path, body, timeout)
     assert(method == "POST")
     assert(path == "/repo/refresh?readerbackdrop=1")

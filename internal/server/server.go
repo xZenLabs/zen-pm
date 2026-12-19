@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,8 +79,17 @@ type packageOperation struct {
 	ID        string `json:"id"`
 	PackageID string `json:"package_id"`
 	Action    string `json:"action"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
+	// Status is running, then succeeded, failed or cancelled.
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+	// CancelRequested reports a cancel the operation has not acted on yet,
+	// or did not act on because it had finished.
+	CancelRequested bool `json:"cancel_requested,omitempty"`
+	// Applying reports that the operation is changing files or records and
+	// will not stop on a cancel until that step ends.
+	Applying bool `json:"applying,omitempty"`
+
+	cancel context.CancelFunc
 }
 
 type readmeImagePreparer interface {
@@ -1266,15 +1276,16 @@ func (s *Server) handlePackageAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	operationID := s.startPackageOperation(id, action)
+	operationID, ctx := s.startPackageOperation(id, action)
 
 	// Fire async; current clients poll the operation endpoint while older clients
 	// can continue observing the package list and log.
 	log.Infof("Package %s: starting %s", id, action)
 	s.runBackground(func() {
-		err := s.performPackageAction(id, action, asset, releaseTag, directGitHub)
-		s.finishPackageOperation(operationID, err)
-		if err != nil {
+		err := s.performPackageAction(ctx, id, action, asset, releaseTag, directGitHub)
+		if s.finishPackageOperation(operationID, err) == "cancelled" {
+			log.Infof("Package %s: %s cancelled", id, action)
+		} else if err != nil {
 			log.Errorf("Package %s %s failed: %v", id, action, err)
 		} else {
 			log.Infof("Package %s: %s complete", id, action)
@@ -1286,26 +1297,28 @@ func (s *Server) handlePackageAction(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) performPackageAction(id, action, asset, releaseTag string, directGitHub bool) error {
+func (s *Server) performPackageAction(ctx context.Context, id, action, asset, releaseTag string, directGitHub bool) error {
 	if action == "install" {
 		if directGitHub {
-			return s.pkgs.InstallGitHubRelease(id, releaseTag, asset)
+			return s.pkgs.InstallGitHubReleaseContext(ctx, id, releaseTag, asset)
 		}
 		if releaseTag != "" {
-			return s.pkgs.InstallRelease(id, releaseTag, asset)
+			return s.pkgs.InstallReleaseContext(ctx, id, releaseTag, asset)
 		}
-		return s.pkgs.InstallAsset(id, asset)
+		return s.pkgs.InstallAssetContext(ctx, id, asset)
 	}
 	if action == "reinstall" {
 		if directGitHub {
-			return s.pkgs.ReinstallGitHubRelease(id, asset, releaseTag)
+			return s.pkgs.ReinstallGitHubReleaseContext(ctx, id, asset, releaseTag)
 		}
-		return s.pkgs.Reinstall(id, asset, releaseTag)
+		return s.pkgs.ReinstallContext(ctx, id, asset, releaseTag)
 	}
-	return s.pkgs.Uninstall(id, asset)
+	return s.pkgs.UninstallContext(ctx, id, asset)
 }
 
-func (s *Server) startPackageOperation(packageID, action string) string {
+// startPackageOperation records a running operation and returns its id and
+// the context it runs under, which a cancel request ends.
+func (s *Server) startPackageOperation(packageID, action string) (string, context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.packageOps == nil {
@@ -1324,34 +1337,103 @@ func (s *Server) startPackageOperation(packageID, action string) string {
 	}
 	s.nextPackageOp++
 	id := strconv.FormatUint(s.nextPackageOp, 10)
+	ctx, cancel := context.WithCancel(context.Background())
 	s.packageOps[id] = packageOperation{
-		ID: id, PackageID: packageID, Action: action, Status: "running",
+		ID: id, PackageID: packageID, Action: action, Status: "running", cancel: cancel,
 	}
-	return id
+	ctx = pkg.WithCriticalHook(ctx, func(entering bool) {
+		s.setPackageOperationApplying(id, entering)
+	})
+	return id, ctx
 }
 
-func (s *Server) finishPackageOperation(id string, err error) {
+// setPackageOperationApplying tracks the operation's critical sections. A
+// cancel that arrived during one takes effect as it ends.
+func (s *Server) setPackageOperationApplying(id string, applying bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	operation, ok := s.packageOps[id]
 	if !ok {
 		return
 	}
-	operation.Status = "succeeded"
-	if err != nil {
-		operation.Status = "failed"
-		operation.Error = err.Error()
+	operation.Applying = applying
+	if !applying && operation.CancelRequested && operation.cancel != nil {
+		operation.cancel()
 	}
 	s.packageOps[id] = operation
 }
 
+// finishPackageOperation records how the operation ended and returns its
+// final status. An operation that a cancel stopped is cancelled; one that
+// finished before the cancel could stop it keeps its own result.
+func (s *Server) finishPackageOperation(id string, err error) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	operation, ok := s.packageOps[id]
+	if !ok {
+		return ""
+	}
+	operation.Applying = false
+	operation.Status = "succeeded"
+	if err != nil && operation.CancelRequested && errors.Is(err, context.Canceled) {
+		operation.Status = "cancelled"
+		operation.CancelRequested = false
+	} else if err != nil {
+		operation.Status = "failed"
+		operation.Error = err.Error()
+	}
+	if operation.cancel != nil {
+		operation.cancel()
+		operation.cancel = nil
+	}
+	s.packageOps[id] = operation
+	return operation.Status
+}
+
+// cancelPackageOperation asks a running operation to stop. It stops at once
+// while downloading, or as soon as a step that changes files has finished.
+func (s *Server) cancelPackageOperation(id string) (packageOperation, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	operation, ok := s.packageOps[id]
+	if !ok {
+		return packageOperation{}, false
+	}
+	if operation.Status == "running" && !operation.CancelRequested {
+		operation.CancelRequested = true
+		if !operation.Applying && operation.cancel != nil {
+			operation.cancel()
+		}
+		s.packageOps[id] = operation
+		log.Infof("Package %s: cancel of %s requested", operation.PackageID, operation.Action)
+	}
+	return operation, true
+}
+
 func (s *Server) handlePackageOperation(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	id := strings.TrimPrefix(r.URL.Path, "/package-operations/")
+	if cancelID, ok := strings.CutSuffix(id, "/cancel"); ok {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		if cancelID == "" || strings.Contains(cancelID, "/") {
+			http.Error(w, "invalid operation id", http.StatusBadRequest)
+			return
+		}
+		operation, ok := s.cancelPackageOperation(cancelID)
+		if !ok {
+			http.Error(w, "package operation not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, operation)
+		return
+	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET required", http.StatusMethodNotAllowed)
 		return
 	}
-	id := strings.TrimPrefix(r.URL.Path, "/package-operations/")
 	if id == "" || strings.Contains(id, "/") {
 		http.Error(w, "invalid operation id", http.StatusBadRequest)
 		return

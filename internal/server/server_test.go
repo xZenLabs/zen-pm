@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1589,7 +1590,7 @@ func TestPackageActionReportsDefinitiveOperationResult(t *testing.T) {
 
 func TestPackageOperationLifecycle(t *testing.T) {
 	srv := New(nil, nil, nil, 0)
-	id := srv.startPackageOperation("reader", "install")
+	id, _ := srv.startPackageOperation("reader", "install")
 	srv.finishPackageOperation(id, nil)
 
 	rec := httptest.NewRecorder()
@@ -1609,6 +1610,90 @@ func TestPackageOperationLifecycle(t *testing.T) {
 	srv.handlePackageOperation(missing, httptest.NewRequest(http.MethodGet, "/package-operations/missing", nil))
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing status = %d, want 404", missing.Code)
+	}
+}
+
+func cancelPackageOperationRequest(t *testing.T, srv *Server, method, id string) (int, packageOperation) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	srv.handlePackageOperation(rec, httptest.NewRequest(method, "/package-operations/"+id+"/cancel", nil))
+	var operation packageOperation
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &operation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rec.Code, operation
+}
+
+func TestPackageOperationCancelStopsDownload(t *testing.T) {
+	srv := New(nil, nil, nil, 0)
+	id, ctx := srv.startPackageOperation("reader", "install")
+	code, operation := cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if code != http.StatusOK || !operation.CancelRequested || operation.Applying || operation.Status != "running" {
+		t.Fatalf("cancel = %d, %#v", code, operation)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("cancel outside a critical section did not end the operation context")
+	}
+	if status := srv.finishPackageOperation(id, fmt.Errorf("install reader: fetch: %w", ctx.Err())); status != "cancelled" {
+		t.Fatalf("status = %q, want cancelled", status)
+	}
+	rec := httptest.NewRecorder()
+	srv.handlePackageOperation(rec, httptest.NewRequest(http.MethodGet, "/package-operations/"+id, nil))
+	var final packageOperation
+	if err := json.Unmarshal(rec.Body.Bytes(), &final); err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != "cancelled" || final.Error != "" || final.CancelRequested {
+		t.Fatalf("operation = %#v", final)
+	}
+}
+
+func TestPackageOperationCancelWaitsForCriticalSection(t *testing.T) {
+	srv := New(nil, nil, nil, 0)
+	id, ctx := srv.startPackageOperation("reader", "reinstall")
+	srv.setPackageOperationApplying(id, true)
+	code, operation := cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if code != http.StatusOK || !operation.CancelRequested || !operation.Applying {
+		t.Fatalf("cancel = %d, %#v", code, operation)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("cancel interrupted a critical section")
+	}
+	srv.setPackageOperationApplying(id, false)
+	if ctx.Err() == nil {
+		t.Fatal("cancel was not applied once the critical section ended")
+	}
+}
+
+func TestPackageOperationCancelAfterCriticalWorkKeepsResult(t *testing.T) {
+	srv := New(nil, nil, nil, 0)
+	id, _ := srv.startPackageOperation("reader", "uninstall")
+	srv.setPackageOperationApplying(id, true)
+	cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if status := srv.finishPackageOperation(id, nil); status != "succeeded" {
+		t.Fatalf("status = %q, want succeeded", status)
+	}
+	id, ctx := srv.startPackageOperation("reader", "install")
+	cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	// A failure the cancel did not cause stays a failure.
+	if status := srv.finishPackageOperation(id, errors.New("disk full")); status != "failed" || ctx.Err() == nil {
+		t.Fatalf("status = %q", status)
+	}
+	code, operation := cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if code != http.StatusOK || operation.Status != "failed" || operation.Error != "disk full" {
+		t.Fatalf("cancel of a finished operation = %d, %#v", code, operation)
+	}
+
+	if code, _ := cancelPackageOperationRequest(t, srv, http.MethodGet, id); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET cancel = %d, want 405", code)
+	}
+	if code, _ := cancelPackageOperationRequest(t, srv, http.MethodPost, "missing"); code != http.StatusNotFound {
+		t.Fatalf("missing cancel = %d, want 404", code)
+	}
+	if code, _ := cancelPackageOperationRequest(t, srv, http.MethodPost, "a/b"); code != http.StatusBadRequest {
+		t.Fatalf("nested cancel = %d, want 400", code)
 	}
 }
 

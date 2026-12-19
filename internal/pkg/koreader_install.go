@@ -3,6 +3,7 @@ package pkg
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -78,27 +79,54 @@ func (m *Manager) nativeKOReaderInstaller(entry *repo.CatalogEntry, override str
 	return genericKOReaderInstaller(entry)
 }
 
-// installGenericKOReader performs the work of the repository's generic shell
-// installers in-process, so it does not depend on curl, wget, or BusyBox.
-func (m *Manager) installGenericKOReader(entry *repo.CatalogEntry, override, releaseTag, kind string, directGitHub bool) (string, string, error) {
+// fetchedAsset is a package asset downloaded to a temporary file.
+type fetchedAsset struct {
+	name string
+	file *os.File
+}
+
+// close removes the temporary file. It accepts a nil asset.
+func (a *fetchedAsset) close() {
+	if a == nil {
+		return
+	}
+	_ = a.file.Close()
+	_ = os.Remove(a.file.Name())
+}
+
+// fetchGenericKOReaderAsset downloads the asset a generic KOReader installer
+// needs, stopping if ctx is cancelled. The caller closes the result.
+func (m *Manager) fetchGenericKOReaderAsset(ctx context.Context, entry *repo.CatalogEntry, override, releaseTag string, directGitHub bool) (*fetchedAsset, error) {
 	assetName, assetURL, err := m.resolveInstallAssetURL(entry, override, releaseTag, directGitHub)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	asset, err := os.CreateTemp(m.st.TmpDir, "koreader-asset-*")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(m.st.TmpDir, "koreader-asset-*")
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	defer os.Remove(asset.Name())
-	defer asset.Close()
-	if err := m.repos.FetchPackageFile(entry, assetURL, asset); err != nil {
-		return "", "", fmt.Errorf("fetch %s: %w", assetURL, err)
+	asset := &fetchedAsset{name: assetName, file: file}
+	if err := m.repos.FetchPackageFileContext(ctx, entry, assetURL, file); err != nil {
+		asset.close()
+		return nil, fmt.Errorf("fetch %s: %w", assetURL, err)
 	}
+	return asset, nil
+}
+
+// applyGenericKOReader performs the work of the repository's generic shell
+// installers in-process, so it does not depend on curl, wget, or BusyBox.
+func (m *Manager) applyGenericKOReader(entry *repo.CatalogEntry, kind string, fetched *fetchedAsset) (string, string, error) {
+	if fetched == nil {
+		return "", "", fmt.Errorf("install %s: asset was not downloaded", entry.ID)
+	}
+	assetName, asset := fetched.name, fetched.file
 	root, err := m.koreaderRoot()
 	if err != nil {
 		return "", "", err
 	}
-
 	switch kind {
 	case genericPluginInstaller:
 		version, path, err := m.installKOReaderPlugin(entry, root, assetName, asset)

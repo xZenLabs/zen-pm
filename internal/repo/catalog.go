@@ -2,6 +2,7 @@ package repo
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/hex"
@@ -1099,6 +1100,15 @@ func FetchBytes(url string) ([]byte, error) {
 
 // FetchToFile streams a package asset into file without holding it in memory.
 func FetchToFile(rawURL string, file *os.File) error {
+	return FetchToFileContext(context.Background(), rawURL, file)
+}
+
+// FetchToFileContext is FetchToFile that stops when ctx is cancelled: the
+// request is aborted, no retry is made, and ctx's error is returned unwrapped.
+func FetchToFileContext(ctx context.Context, rawURL string, file *os.File) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if strings.HasPrefix(rawURL, "file://") {
 		source, err := os.Open(strings.TrimPrefix(rawURL, "file://"))
 		if err != nil {
@@ -1119,16 +1129,25 @@ func FetchToFile(rawURL string, file *os.File) error {
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		retry, err := fetchHTTPOnce(rawURL, client, file)
+		retry, err := fetchHTTPOnceContext(ctx, rawURL, client, file)
 		if err == nil {
 			return nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		err = addDNSHint(addTLSClockHint(err, time.Now()))
 		if !retry || attempt == packageDownloadAttempts {
 			return err
 		}
 		log.Warnf("Package fetch attempt %d/%d failed; retrying: %v", attempt, packageDownloadAttempts, err)
-		time.Sleep(max(time.Duration(attempt)*packageDownloadRetryDelay, retryAfter(err)))
+		wait := time.NewTimer(max(time.Duration(attempt)*packageDownloadRetryDelay, retryAfter(err)))
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return ctx.Err()
+		case <-wait.C:
+		}
 	}
 	return nil
 }
@@ -1221,7 +1240,11 @@ func fetchHTTPBytesOnce(url string, client *http.Client, query ...string) ([]byt
 }
 
 func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...string) (bool, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	return fetchHTTPOnceContext(context.Background(), url, client, dst, query...)
+}
+
+func fetchHTTPOnceContext(ctx context.Context, url string, client *http.Client, dst io.Writer, query ...string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return false, err
 	}

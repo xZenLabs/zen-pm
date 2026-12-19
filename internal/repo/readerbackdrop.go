@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -222,8 +223,14 @@ func (m *Manager) GuardReaderBackdrop(request func() error) error {
 // FetchPackageFile downloads a package asset into file. A ReaderBackdrop image
 // goes through GuardReaderBackdrop.
 func (m *Manager) FetchPackageFile(entry *CatalogEntry, rawURL string, file *os.File) error {
+	return m.FetchPackageFileContext(context.Background(), entry, rawURL, file)
+}
+
+// FetchPackageFileContext is FetchPackageFile that stops downloading when ctx
+// is cancelled.
+func (m *Manager) FetchPackageFileContext(ctx context.Context, entry *CatalogEntry, rawURL string, file *os.File) error {
 	if entry == nil || !IsReaderBackdropRepo(entry.Repo, "") {
-		return FetchToFile(rawURL, file)
+		return FetchToFileContext(ctx, rawURL, file)
 	}
 	imageURL, err := m.readerBackdropImageURL(rawURL)
 	if err != nil {
@@ -233,7 +240,10 @@ func (m *Manager) FetchPackageFile(entry *CatalogEntry, rawURL string, file *os.
 	if !strings.HasPrefix(imageURL, "https://") && !strings.HasPrefix(imageURL, "http://") {
 		return fmt.Errorf("invalid ReaderBackdrop image URL %q", imageURL)
 	}
-	return m.GuardReaderBackdrop(func() error { return FetchToFile(imageURL, file) })
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.GuardReaderBackdrop(func() error { return FetchToFileContext(ctx, imageURL, file) })
 }
 
 // readerBackdropImageURL returns where to download an image. Catalog entries

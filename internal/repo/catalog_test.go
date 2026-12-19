@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -1016,6 +1017,37 @@ func TestRetryableFetchErrorIncludesResetAndEOF(t *testing.T) {
 		if !retryableFetchError(err) {
 			t.Errorf("retryableFetchError(%v) = false", err)
 		}
+	}
+}
+
+func TestFetchToFileContextStopsDuringRetryWait(t *testing.T) {
+	oldDelay := packageDownloadRetryDelay
+	packageDownloadRetryDelay = time.Hour
+	defer func() { packageDownloadRetryDelay = oldDelay }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		time.AfterFunc(10*time.Millisecond, cancel)
+	}))
+	defer srv.Close()
+
+	file, err := os.CreateTemp(t.TempDir(), "asset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	done := make(chan error, 1)
+	go func() { done <- FetchToFileContext(ctx, srv.URL, file) }()
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("FetchToFileContext kept waiting to retry after cancel")
+	}
+	if err != context.Canceled || requests.Load() != 1 {
+		t.Fatalf("err = %v, requests = %d; want context.Canceled after 1", err, requests.Load())
 	}
 }
 

@@ -409,6 +409,12 @@ function Client:package_operation(id, timeout)
     return self:request("GET", "/package-operations/" .. url_encode(id), nil, timeout)
 end
 
+-- Asks the backend to stop an operation. It stops at once while downloading;
+-- a step that is changing files finishes first (the reply reports applying).
+function Client:cancel_package_operation(id)
+    return self:request("POST", "/package-operations/" .. url_encode(id) .. "/cancel", nil)
+end
+
 function Client:set_package_updates_ignored(id, ignored, ignored_version)
     local body = {
         update_ignored = ignored == true,
