@@ -9,7 +9,8 @@ local Constants = require("zenpm_constants")
 local ok_https, https = pcall(require, "ssl.https")
 local ok_socketutil, socketutil = pcall(require, "socketutil")
 local ok_logger, logger = pcall(require, "logger")
-local ok_android = pcall(require, "android")
+-- Only KOReader's Android device loads it: a require elsewhere is a slow failed search.
+local ok_android = package.loaded["android"] ~= nil
 
 local Client = {}
 local UI_BLOCK_TIMEOUT_SECONDS = ok_android and 10 or 1

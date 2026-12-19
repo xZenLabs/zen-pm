@@ -201,14 +201,13 @@ assert(table.concat(commands, "\n"):find("rm %-rf '/mnt/us/%.ZenPM'"))
 assert(table.concat(commands, "\n"):find("remove /mnt/us/documents/ZenPM.sh", 1, true))
 
 package.loaded["daemon"] = nil
-package.preload["android"] = function()
-    return {
-        getExternalStoragePath = function() return "/storage/emulated/0" end,
-        openLink = function() return false end,
-    }
-end
+-- On Android, KOReader's device has loaded it before any plugin.
+local android = {
+    getExternalStoragePath = function() return "/storage/emulated/0" end,
+    openLink = function() return false end,
+}
+package.loaded["android"] = android
 local AndroidDaemon = require("daemon")
-local android = require("android")
 local android_daemon = AndroidDaemon:new()
 android_daemon.state_home = function() return "/storage/emulated/0/ZenPM" end
 android_daemon.koreader_root = function() return "/storage/emulated/0/koreader" end

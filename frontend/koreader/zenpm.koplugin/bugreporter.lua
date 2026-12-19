@@ -11,7 +11,9 @@ local MAX_BODY = 65536
 local REPORT_TIMEOUT = { block = 10, total = 30 }
 
 local Reporter = {}
-local ok_android, android = pcall(require, "android")
+-- Only KOReader's Android device loads it: a require elsewhere is a slow failed search.
+local android = package.loaded["android"]
+local ok_android = android ~= nil
 
 local function show_input_dialog(dialog)
     UIManager:show(dialog)

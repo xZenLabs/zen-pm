@@ -21,7 +21,8 @@ local _ = require("gettext")
 
 local Modals = {}
 local status_modal = nil
-local ok_android = pcall(require, "android")
+-- Only KOReader's Android device loads it: a require elsewhere is a slow failed search.
+local ok_android = package.loaded["android"] ~= nil
 
 local ClearableInputText = InputText:extend{}
 
