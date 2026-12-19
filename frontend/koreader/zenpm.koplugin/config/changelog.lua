@@ -116,5 +116,6 @@ return {
     },
     ["1.7.6"] = {
         "Updates for ZenOS v5",
+        "Fix: slow changelogs",
     },
 }

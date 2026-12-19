@@ -653,6 +653,66 @@ for _i, locale in ipairs({ "en_US", "es_ES" }) do
     end
     i18n.uninstall()
 end
+-- Repaints hand the renderer the same parsed blocks so it can reuse its measurements;
+-- the localized, relative date lines are rebuilt on a new day or language.
+do (function()
+    local locale = "en_US"
+    G_reader_settings = { readSetting = function() return locale end }
+    gettext.translation = {}
+    local i18n = dofile(root .. "/i18n.lua")
+    i18n.install()
+    os.time = function() return 1790942400 end -- 2026-10-02 12:00 UTC
+    notes_package.release_notes = "# v3.0.0 · 2026-10-02\n\nCached"
+    Pages.package_details(screensaver_details_view, {}, 0, 0, 300, 600, 0)
+    local first = rendered_detail_blocks
+    assert(first[2].text == "10/2/2026 (Today)")
+    Pages.package_details(screensaver_details_view, {}, 0, 0, 300, 600, 0)
+    assert(rendered_detail_blocks == first, "same release notes must reuse the parsed blocks")
+
+    os.time = function() return 1790942400 + 86400 end
+    Pages.package_details(screensaver_details_view, {}, 0, 0, 300, 600, 0)
+    assert(rendered_detail_blocks ~= first)
+    assert(rendered_detail_blocks[1].text == "v3.0.0")
+    assert(rendered_detail_blocks[2].text == "10/2/2026 (Yesterday)")
+    i18n.uninstall()
+
+    locale = "es_ES"
+    gettext.translation = {}
+    i18n = dofile(root .. "/i18n.lua")
+    i18n.install()
+    Pages.package_details(screensaver_details_view, {}, 0, 0, 300, 600, 0)
+    assert(rendered_detail_blocks[2].text == "02/10/2026 (Ayer)")
+    i18n.uninstall()
+end)() end
+
+do (function()
+    local readme_view = {
+        app = {
+            state = {
+                current_package = {
+                    id = "readme-cache", name = "Readme cache", category = "tools",
+                    description = "Desc", readme = "# Title\n\nBody",
+                },
+                queue = {},
+                details_tab = "readme",
+            },
+            package_disabled = function() return false end,
+            package_icon_file = function() return "tools.svg", true end,
+            show_package_details = function() end,
+        },
+    }
+    Pages.package_details(readme_view, {}, 0, 0, 300, 600, 0)
+    local first = rendered_detail_blocks
+    local title_index
+    for index, block in ipairs(first) do
+        if block.text == "Title" then title_index = index end
+    end
+    assert(title_index and first[title_index + 1].text == "Body")
+    Pages.package_details(readme_view, {}, 0, 0, 300, 600, 0)
+    assert(rendered_detail_blocks[title_index] == first[title_index], "same README must reuse the parsed blocks")
+    assert(rendered_detail_blocks[title_index + 1] == first[title_index + 1])
+end)() end
+
 os.time = real_time
 G_reader_settings = nil
 gettext.translation = {}

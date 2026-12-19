@@ -698,6 +698,47 @@ function Pages.source_details(view, bb, x, y, w, h, scroll)
     end, true)
 end
 
+-- Parsed README and release notes, kept across paints so a page turn does not re-parse
+-- the whole document; the renderer also reuses measurements only for the same blocks.
+local readme_parse = {}
+
+local function readme_markdown_blocks(readme)
+    if readme_parse.text ~= readme then
+        readme_parse = { text = readme, blocks = Markdown.parse(readme) }
+    end
+    return readme_parse.blocks
+end
+
+local release_notes_parse = {}
+
+local function release_notes_markdown_blocks(release_notes)
+    -- Date lines are localized and relative ("3 days ago"): rebuild them on a new day or language.
+    local day = os.date("!%Y-%m-%d", os.time())
+    local lang = I18n.get_lang()
+    local cached = release_notes_parse
+    if cached.text == release_notes and cached.day == day and cached.lang == lang then
+        return cached.blocks
+    end
+    local blocks = {}
+    for _i, block in ipairs(Markdown.parse(release_notes)) do
+        local tag, date
+        if block.kind == "heading" then
+            tag, date = block.text:match("^(.+) · (%d%d%d%d%-%d%d%-%d%d)%s*$")
+            if date then block.text = tag end
+        end
+        table.insert(blocks, block)
+        if date then
+            local relative = Models.friendly_published_at({ published_at = date .. "T00:00:00Z" })
+            table.insert(blocks, {
+                kind = "paragraph", role = "tiny", plain = true,
+                text = Models.localized_date(date) .. (relative ~= "" and " (" .. relative .. ")" or ""),
+            })
+        end
+    end
+    release_notes_parse = { text = release_notes, day = day, lang = lang, blocks = blocks }
+    return blocks
+end
+
 function Pages.package_details(view, bb, x, y, w, h, scroll)
     local m = Theme.metrics()
     local pad = m.pad
@@ -768,7 +809,7 @@ function Pages.package_details(view, bb, x, y, w, h, scroll)
             end
         end
         table.insert(readme_blocks, { kind = "heading", level = 2, text = _("README"), plain = true })
-        for _i, block in ipairs(Markdown.parse(readme)) do
+        for _i, block in ipairs(readme_markdown_blocks(readme)) do
             table.insert(readme_blocks, block)
         end
     end
@@ -912,21 +953,7 @@ function Pages.package_details(view, bb, x, y, w, h, scroll)
             end
             table.insert(content_blocks, { kind = "paragraph", text = message, plain = true })
         else
-            for _i, block in ipairs(Markdown.parse(release_notes)) do
-                local tag, date
-                if block.kind == "heading" then
-                    tag, date = block.text:match("^(.+) · (%d%d%d%d%-%d%d%-%d%d)%s*$")
-                    if date then block.text = tag end
-                end
-                table.insert(content_blocks, block)
-                if date then
-                    local relative = Models.friendly_published_at({ published_at = date .. "T00:00:00Z" })
-                    table.insert(content_blocks, {
-                        kind = "paragraph", role = "tiny", plain = true,
-                        text = Models.localized_date(date) .. (relative ~= "" and " (" .. relative .. ")" or ""),
-                    })
-                end
-            end
+            content_blocks = release_notes_markdown_blocks(release_notes)
         end
         content_link_base_url = tostring(pkg.release_notes_base_url or "")
         if content_link_base_url == "" then
