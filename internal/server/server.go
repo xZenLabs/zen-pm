@@ -88,6 +88,15 @@ type packageOperation struct {
 	// Applying reports that the operation is changing files or records and
 	// will not stop on a cancel until that step ends.
 	Applying bool `json:"applying,omitempty"`
+	// Stage is downloading or installing while an install reports progress.
+	Stage string `json:"stage,omitempty"`
+	// CurrentPackage is the package being worked on, when it is a dependency
+	// rather than PackageID itself.
+	CurrentPackage string `json:"current_package,omitempty"`
+	// BytesDone and BytesTotal count the current download. BytesTotal is
+	// left out when the server did not give a size.
+	BytesDone  int64 `json:"bytes_done,omitempty"`
+	BytesTotal int64 `json:"bytes_total,omitempty"`
 
 	cancel context.CancelFunc
 }
@@ -1344,7 +1353,28 @@ func (s *Server) startPackageOperation(packageID, action string) (string, contex
 	ctx = pkg.WithCriticalHook(ctx, func(entering bool) {
 		s.setPackageOperationApplying(id, entering)
 	})
+	ctx = pkg.WithProgressHook(ctx, func(progress pkg.Progress) {
+		s.setPackageOperationProgress(id, progress)
+	})
 	return id, ctx
+}
+
+// setPackageOperationProgress records how far a running operation has got.
+func (s *Server) setPackageOperationProgress(id string, progress pkg.Progress) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	operation, ok := s.packageOps[id]
+	if !ok || operation.Status != "running" {
+		return
+	}
+	operation.Stage = progress.Stage
+	operation.CurrentPackage = ""
+	if progress.Package != operation.PackageID {
+		operation.CurrentPackage = progress.Package
+	}
+	operation.BytesDone = max(progress.Downloaded, 0)
+	operation.BytesTotal = max(progress.Total, 0)
+	s.packageOps[id] = operation
 }
 
 // setPackageOperationApplying tracks the operation's critical sections. A

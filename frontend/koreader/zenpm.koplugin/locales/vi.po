@@ -90,9 +90,6 @@ msgstr "Luôn bỏ qua"
 msgid "Always manually pick version"
 msgstr "Luôn chọn phiên bản theo cách thủ công"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Một thao tác khác đang chạy. Vui lòng chờ."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Bạn có chắc chắn muốn xóa hàng đợi không?"
 
@@ -689,9 +686,6 @@ msgstr "Hàng đợi đã hoàn thành: %d đã thành công, %d không thành c
 
 msgid "Queue completed: %d succeeded."
 msgstr "Hàng đợi đã hoàn thành: %d đã thành công."
-
-msgid "Queue is running. Please wait."
-msgstr "Hàng đợi đang chạy. Vui lòng chờ."
 
 msgid "Queued"
 msgstr "Đã xếp hàng"

@@ -1344,3 +1344,69 @@ func assertEntryIDs(t *testing.T, entries []*CatalogEntry, want []string) {
 		}
 	}
 }
+
+func TestFetchToFileContextReportsDownloadProgress(t *testing.T) {
+	body := strings.Repeat("x", 100000)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The first attempt fails partway, so the count must start again.
+		if requests.Add(1) == 1 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write([]byte(body[:1000]))
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	file, err := os.CreateTemp(t.TempDir(), "asset-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	var reports [][2]int64
+	ctx := WithDownloadProgress(context.Background(), func(done, total int64) {
+		reports = append(reports, [2]int64{done, total})
+	})
+	if err := FetchToFileContext(ctx, srv.URL, file); err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) == 0 {
+		t.Fatal("no progress was reported")
+	}
+	last := reports[len(reports)-1]
+	if last[0] != int64(len(body)) || last[1] != int64(len(body)) {
+		t.Fatalf("last report = %v, want %d of %d", last, len(body), len(body))
+	}
+	restarted := false
+	for i := 1; i < len(reports); i++ {
+		if reports[i][0] < reports[i-1][0] {
+			restarted = true
+		}
+	}
+	if !restarted {
+		t.Fatalf("the retry did not start the count again: %v", reports)
+	}
+}
+
+func TestFetchToFileContextReportsUnknownSize(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush() // chunked: no Content-Length
+		_, _ = w.Write([]byte("data"))
+	}))
+	defer srv.Close()
+	file, err := os.CreateTemp(t.TempDir(), "asset-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var lastDone, lastTotal int64
+	ctx := WithDownloadProgress(context.Background(), func(done, total int64) { lastDone, lastTotal = done, total })
+	if err := FetchToFileContext(ctx, srv.URL, file); err != nil {
+		t.Fatal(err)
+	}
+	if lastDone != 4 || lastTotal != -1 {
+		t.Fatalf("last report = %d of %d, want 4 of -1", lastDone, lastTotal)
+	}
+}

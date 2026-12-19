@@ -1153,6 +1153,21 @@ components:
         applying:
           type: boolean
           description: The operation is changing files or records and will act on a cancel once that step ends.
+        stage:
+          type: string
+          enum: [downloading, installing]
+          description: How far an install has got. Absent for an uninstall and before the first download starts.
+        current_package:
+          type: string
+          description: The dependency being worked on, when it is not `package_id` itself.
+        bytes_done:
+          type: integer
+          format: int64
+          description: Bytes of the current download written so far. Absent outside a download.
+        bytes_total:
+          type: integer
+          format: int64
+          description: Size of the current download. Absent when the server gave no size.
     ErrorResponse:
       type: object
       required:

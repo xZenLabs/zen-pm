@@ -90,9 +90,6 @@ msgstr "總是忽略"
 msgid "Always manually pick version"
 msgstr "始終手動選擇版本"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "另一個操作正在進行。請稍候。"
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "您確定要清除佇列嗎？"
 
@@ -689,9 +686,6 @@ msgstr "佇列完成：%d成功，%d失敗。"
 
 msgid "Queue completed: %d succeeded."
 msgstr "佇列完成：%d成功。"
-
-msgid "Queue is running. Please wait."
-msgstr "隊列正在運行。請稍等。"
 
 msgid "Queued"
 msgstr "排隊"

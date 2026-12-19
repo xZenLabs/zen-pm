@@ -90,9 +90,6 @@ msgstr "Vždy ignorovat"
 msgid "Always manually pick version"
 msgstr "Vždy ručně vyberte verzi"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Probíhá jiná operace. Počkejte prosím."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Opravdu chcete vymazat frontu?"
 
@@ -689,9 +686,6 @@ msgstr "Fronta dokončena: %d úspěšné, %d neúspěšné."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Fronta dokončena: %d bylo úspěšné."
-
-msgid "Queue is running. Please wait."
-msgstr "Fronta běží. Čekejte prosím."
 
 msgid "Queued"
 msgstr "Ve frontě"

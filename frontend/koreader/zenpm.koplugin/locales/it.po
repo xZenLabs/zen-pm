@@ -90,9 +90,6 @@ msgstr "Ignora sempre"
 msgid "Always manually pick version"
 msgstr "Scegli sempre manualmente la versione"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Un altra operazione e in corso. Attendi."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Sei sicuro di voler cancellare la coda?"
 
@@ -689,9 +686,6 @@ msgstr "Coda completata: %d riuscito, %d fallito."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Coda completata: %d riuscita."
-
-msgid "Queue is running. Please wait."
-msgstr "La coda è in esecuzione. Attendere prego."
 
 msgid "Queued"
 msgstr "In coda"

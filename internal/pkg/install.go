@@ -138,7 +138,7 @@ func (m *Manager) reinstall(ctx context.Context, id, assetOverride, tag string, 
 		if err := m.Uninstall(id, uninstallAsset); err != nil {
 			return fmt.Errorf("uninstall %s: %w", id, err)
 		}
-		return m.installAssetRelease(context.Background(), id, assetOverride, tag, false, directGitHub)
+		return m.installAssetRelease(progressOnly(ctx), id, assetOverride, tag, false, directGitHub)
 	})
 }
 
@@ -217,7 +217,7 @@ func (m *Manager) installAssetRelease(ctx context.Context, id, assetOverride, re
 		var fetched *fetchedAsset
 		scriptPath := ""
 		if genericInstaller != "" {
-			fetched, err = m.fetchGenericKOReaderAsset(ctx, entry, override, selectedReleaseTag, directGitHub && pkgID == id)
+			fetched, err = m.fetchGenericKOReaderAsset(withDownloadProgress(ctx, pkgID), entry, override, selectedReleaseTag, directGitHub && pkgID == id)
 			if err != nil {
 				return fmt.Errorf("install %s: %w", pkgID, err)
 			}
@@ -227,6 +227,7 @@ func (m *Manager) installAssetRelease(ctx context.Context, id, assetOverride, re
 				return fmt.Errorf("fetch install script for %s: %w", pkgID, err)
 			}
 		}
+		reportProgress(ctx, Progress{Package: pkgID, Stage: StageInstalling})
 		err = critical(ctx, func() error {
 			installedPluginVersion := ""
 			installedPath := ""

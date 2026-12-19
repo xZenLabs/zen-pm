@@ -116,6 +116,10 @@ return {
     },
     ["1.7.6"] = {
         "Updates for ZenOS v5",
+        "Installs run in the background with a progress banner showing download progress",
+        "Actions started while the queue runs join the queue",
+        "Cancel the current action or the rest of the queue",
+        "Faster uninstalls",
         "Fix: slow changelogs",
         "Say why a README or release notes could not load",
     },

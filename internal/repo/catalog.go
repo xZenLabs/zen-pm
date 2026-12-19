@@ -1098,6 +1098,58 @@ func FetchBytes(url string) ([]byte, error) {
 	return fetchBytesWithTimeout(url, packageFetchTimeout)
 }
 
+// DownloadProgress receives how many bytes of a download have been written
+// and its expected size, which is -1 when the server did not give one. A
+// retry starts the count again from zero.
+type DownloadProgress func(done, total int64)
+
+type downloadProgressKey struct{}
+
+// WithDownloadProgress returns a context under which FetchToFileContext
+// reports each download's progress to progress.
+func WithDownloadProgress(ctx context.Context, progress DownloadProgress) context.Context {
+	return context.WithValue(ctx, downloadProgressKey{}, progress)
+}
+
+func downloadProgressFrom(ctx context.Context) DownloadProgress {
+	progress, _ := ctx.Value(downloadProgressKey{}).(DownloadProgress)
+	return progress
+}
+
+// progressWriter counts the bytes written through it.
+type progressWriter struct {
+	w        io.Writer
+	progress DownloadProgress
+	done     int64
+	total    int64
+}
+
+// newProgressWriter wraps w when ctx carries a DownloadProgress.
+func newProgressWriter(ctx context.Context, w io.Writer) io.Writer {
+	progress := downloadProgressFrom(ctx)
+	if progress == nil {
+		return w
+	}
+	progress(0, -1)
+	return &progressWriter{w: w, progress: progress, total: -1}
+}
+
+func (p *progressWriter) Write(data []byte) (int, error) {
+	n, err := p.w.Write(data)
+	p.done += int64(n)
+	p.progress(p.done, p.total)
+	return n, err
+}
+
+// setTotal records the size announced before the body is copied.
+func (p *progressWriter) setTotal(total int64) {
+	if total < 0 {
+		total = -1
+	}
+	p.total = total
+	p.progress(p.done, p.total)
+}
+
 // FetchToFile streams a package asset into file without holding it in memory.
 func FetchToFile(rawURL string, file *os.File) error {
 	return FetchToFileContext(context.Background(), rawURL, file)
@@ -1115,7 +1167,13 @@ func FetchToFileContext(ctx context.Context, rawURL string, file *os.File) error
 			return err
 		}
 		defer source.Close()
-		_, err = io.Copy(file, source)
+		dst := newProgressWriter(ctx, file)
+		if counter, ok := dst.(*progressWriter); ok {
+			if info, err := source.Stat(); err == nil {
+				counter.setTotal(info.Size())
+			}
+		}
+		_, err = io.Copy(dst, source)
 		return err
 	}
 	client, err := fetchClient(rawURL, packageFetchTimeout)
@@ -1129,7 +1187,7 @@ func FetchToFileContext(ctx context.Context, rawURL string, file *os.File) error
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		retry, err := fetchHTTPOnceContext(ctx, rawURL, client, file)
+		retry, err := fetchHTTPOnceContext(ctx, rawURL, client, newProgressWriter(ctx, file))
 		if err == nil {
 			return nil
 		}
@@ -1261,6 +1319,9 @@ func fetchHTTPOnceContext(ctx context.Context, url string, client *http.Client, 
 		resp.Body.Close()
 		log.Warn(err.Error())
 		return retryableStatus(resp.StatusCode, retryAfter(err)), err
+	}
+	if counter, ok := dst.(*progressWriter); ok {
+		counter.setTotal(resp.ContentLength)
 	}
 	_, err = io.Copy(dst, resp.Body)
 	resp.Body.Close()
