@@ -114,4 +114,7 @@ return {
     ["1.7.5"] = {
         "Update wallpapers/screensavers api"
     },
+    ["1.7.6"] = {
+        "Updates for ZenOS v5",
+    },
 }
