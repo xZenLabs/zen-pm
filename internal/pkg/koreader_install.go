@@ -316,7 +316,9 @@ func (m *Manager) installKOReaderPlugin(entry *repo.CatalogEntry, root, assetNam
 	if existingRoot != nil {
 		destination = existingRoot.path
 	}
-	if len(identityPluginDirs) > 0 {
+	// A lone module name may only be a guess from the asset name, so the archive
+	// root decides the directory. Only aliased packages have a strict identity.
+	if len(koreaderPluginModules(entry)) > 1 {
 		if err := validateKOReaderPluginIdentityPath(entry, identityPluginDirs, destination); err != nil {
 			return "", "", err
 		}
@@ -634,11 +636,17 @@ func (m *Manager) removeTrackedKOReaderPlugin(pluginPath string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateKOReaderPluginParent(pluginDirs, pluginPath); err != nil {
+		return err
+	}
+	return removeKOReaderPluginPath(pluginPath)
+}
+
+func validateKOReaderPluginParent(pluginDirs []string, pluginPath string) error {
 	for _, pluginDir := range pluginDirs {
-		if filepath.Clean(filepath.Dir(pluginPath)) != filepath.Clean(pluginDir) {
-			continue
+		if filepath.Clean(filepath.Dir(pluginPath)) == filepath.Clean(pluginDir) {
+			return nil
 		}
-		return removeKOReaderPluginPath(pluginPath)
 	}
 	return fmt.Errorf("tracked KOReader plugin path is outside the plugins directories: %q", pluginPath)
 }
@@ -652,9 +660,18 @@ func (m *Manager) removeResolvedKOReaderPlugin(entry *repo.CatalogEntry) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(trackedPath) != "" {
+	trackedPath = strings.TrimSpace(trackedPath)
+	if trackedPath != "" && len(koreaderPluginModules(entry)) > 1 {
 		if err := validateKOReaderPluginIdentityPath(entry, pluginDirs, trackedPath); err != nil {
 			return err
+		}
+	} else if trackedPath != "" {
+		// A lone module name may only be a guess, so the recorded path wins.
+		if err := validateKOReaderPluginParent(pluginDirs, trackedPath); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(trackedPath); !os.IsNotExist(err) {
+			return m.removeTrackedKOReaderPlugin(trackedPath)
 		}
 	}
 	found, err := findKOReaderPluginIdentityRoot(entry, pluginDirs)

@@ -297,8 +297,12 @@ func (e *CatalogEntry) ensurePluginModule() {
 			module := strings.TrimSuffix(asset, ".koplugin")
 			version := strings.TrimPrefix(strings.TrimSpace(e.Version), "v")
 			if version != "" {
-				module = strings.TrimSuffix(module, "-v"+version)
-				module = strings.TrimSuffix(module, "-"+version)
+				for _, separator := range []string{"-v", "_v", "-", "_"} {
+					if trimmed := strings.TrimSuffix(module, separator+version); trimmed != module {
+						module = trimmed
+						break
+					}
+				}
 			}
 			e.PluginModule = module
 			return

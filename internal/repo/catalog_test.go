@@ -1167,6 +1167,8 @@ func TestCatalogEntryDerivesPluginModuleFromVersionedAsset(t *testing.T) {
 	}{
 		{"foot-cream-v1.8.3.koplugin.zip", "1.8.3", "foot-cream"},
 		{"remote_turner-1.6.8.koplugin.zip", "1.6.8", "remote_turner"},
+		{"paperdots_v6.3.koplugin.zip", "6.3", "paperdots"},
+		{"paperdots_6.3.koplugin.zip", "v6.3", "paperdots"},
 	} {
 		entry := CatalogEntry{SourceAsset: test.asset, Version: test.version}
 		entry.ensurePluginModule()

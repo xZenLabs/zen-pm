@@ -453,6 +453,69 @@ func TestInstallKOReaderPluginUnwrapsPluginsDirectory(t *testing.T) {
 	}
 }
 
+// The module here is a wrong guess from the asset name: the archive root and the
+// recorded path must decide which directory is installed and removed.
+func TestGenericPluginWithMisguessedModuleInstallsAndUninstalls(t *testing.T) {
+	t.Setenv("ZENPM_HOME", filepath.Join(t.TempDir(), "ZenPM"))
+	root := t.TempDir()
+	plugins := filepath.Join(root, "plugins")
+	other := filepath.Join(plugins, "other.koplugin")
+	if err := os.MkdirAll(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "reader.lua"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZENPM_KOREADER_DIR", root)
+	t.Setenv("ZENPM_KOREADER_PLUGIN_DIR", plugins)
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const asset = "webtoon-v1.2-full-background.koplugin.zip"
+	entry := &repo.CatalogEntry{ID: "webtoon", PluginModule: "webtoon-v1.2-full-background", SourceAsset: asset}
+	manager := &Manager{st: st, plat: "host"}
+	data := zipContents(t, map[string]string{"webtoon.koplugin/main.lua": "return {}\n"})
+
+	_, path, err := manager.installKOReaderPlugin(entry, root, asset, assetFile(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(plugins, "webtoon.koplugin")
+	if path != destination {
+		t.Fatalf("installed path = %q, want %q", path, destination)
+	}
+
+	outside := filepath.Join(t.TempDir(), "webtoon.koplugin")
+	if err := os.MkdirAll(outside, 0755); err != nil {
+		t.Fatal(err)
+	}
+	track := func(path string) {
+		t.Helper()
+		if err := st.AppendInstalled(state.InstalledEntry{ID: entry.ID, Asset: asset, InstallPath: path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	track(outside)
+	if err := manager.uninstallGenericKOReader(entry, asset, genericPluginInstaller); err == nil {
+		t.Fatal("uninstall accepted a tracked path outside the plugins directories")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("outside directory changed: %v", err)
+	}
+
+	track(destination)
+	if err := manager.uninstallGenericKOReader(entry, asset, genericPluginInstaller); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("plugin directory still exists: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("unrelated plugin changed: %v", err)
+	}
+}
+
 func TestReplaceTreeStagesBeforeRemovingExistingPlugin(t *testing.T) {
 	root := t.TempDir()
 	destination := filepath.Join(root, "plugins", "zen_ui.koplugin")
