@@ -114,24 +114,29 @@ local function semver_base(version)
     return string.format("%d.%d.%d", major, minor, patch)
 end
 
-local function release_asset_name(daemon, version)
+function Updater:target(daemon)
     if daemon:is_android() then
-        return "ZenPM-koreader-android-" .. version .. ".zip"
+        return "android"
     end
     local platform = daemon:detect_platform()
     if platform == "kindle" or platform == "kobo" or platform == "ereader" then
         if platform == "kobo" and daemon:ereader_backend_suffix() == "arm64" then
-            return "ZenPM-koreader-linux-" .. version .. ".zip"
+            return "linux"
         end
-        return "ZenPM-koreader-ereader-" .. version .. ".zip"
+        return "ereader"
     end
 
     local host_platform = daemon:host_backend_platform()
     if host_platform == "darwin" then
-        return "ZenPM-koreader-macos-" .. version .. ".zip"
+        return "macos"
     elseif host_platform == "linux" then
-        return "ZenPM-koreader-linux-" .. version .. ".zip"
+        return "linux"
     end
+end
+
+local function release_asset_name(daemon, version)
+    local target = Updater:target(daemon)
+    if target then return "ZenPM-koreader-" .. target .. "-" .. version .. ".zip" end
 end
 
 local function valid_download_url(url)
@@ -371,7 +376,7 @@ local function fetch_releases(daemon, force_refresh)
     return releases
 end
 
-local function fetch_archive(url, path)
+local function fetch_archive(url, path, on_bytes)
     local ok_ltn12, ltn12 = pcall(require, "ltn12")
     if not ok_ltn12 then
         log_warn("download support is unavailable")
@@ -389,7 +394,19 @@ local function fetch_archive(url, path)
             log_warn("could not create update archive", err)
             return false, tostring(err)
         end
-        local response, request_err, timed_out = request(url, ltn12.sink.file(file))
+        local sink = ltn12.sink.file(file)
+        if on_bytes then
+            local write, done = sink, 0
+            sink = function(chunk, write_err)
+                local ok, detail = write(chunk, write_err)
+                if chunk and ok then
+                    done = done + #chunk
+                    on_bytes(done)
+                end
+                return ok, detail
+            end
+        end
+        local response, request_err, timed_out = request(url, sink)
         pcall(file.close, file)
         if not response then
             if not timed_out or retried then return false, request_err end
@@ -408,30 +425,36 @@ local function fetch_archive(url, path)
     return false, _("GitHub download redirected too many times.")
 end
 
-local function download(url, path, digest)
+local function verify_archive(path, digest)
+    if not valid_digest(digest) then
+        os.remove(path)
+        return false, _("Could not verify the update download.")
+    end
+    local actual = sha256(path)
+    local expected = digest:sub(#"sha256:" + 1):lower()
+    if not actual then
+        os.remove(path)
+        log_warn("update checksum could not be calculated")
+        return false, _("Could not verify the update download.")
+    end
+    if actual ~= expected then
+        os.remove(path)
+        log_warn("update checksum did not match")
+        return false, _("Downloaded update checksum did not match.")
+    end
+    log_info("update archive downloaded and verified")
+    return true
+end
+
+local function download(url, path, digest, on_bytes)
     log_info("downloading update archive")
-    local downloaded, err = fetch_archive(url, path)
+    local downloaded, err = fetch_archive(url, path, on_bytes)
     if not downloaded then
         os.remove(path)
         log_warn("update download failed", err)
         return false, err
     end
-    if valid_digest(digest) then
-        local actual = sha256(path)
-        local expected = digest:sub(#"sha256:" + 1):lower()
-        if not actual then
-            os.remove(path)
-            log_warn("update checksum could not be calculated")
-            return false, _("Could not verify the update download.")
-        end
-        if actual ~= expected then
-            os.remove(path)
-            log_warn("update checksum did not match")
-            return false, _("Downloaded update checksum did not match.")
-        end
-    end
-    log_info("update archive downloaded and verified")
-    return true
+    return verify_archive(path, digest)
 end
 
 local function unsafe_entry(path)
@@ -531,21 +554,21 @@ end
 function Updater:check(daemon, allow_prerelease, force_refresh)
     local ok, release_or_err = latest_release(daemon, allow_prerelease, force_refresh)
     if not ok then return false, release_or_err end
-    local release = release_or_err
-    local plugin_version = daemon:plugin_version()
-    local plugin_update = release and version_gt(release.tag, plugin_version)
-    local companion_version = daemon:is_android() and daemon:android_companion_version() or nil
-    local companion_update = release and companion_version and version_gt(release.tag, companion_version)
-    log_info("version comparison", "release=", release and release.tag or "", "plugin=", plugin_version,
-        "companion=", companion_version or "")
-    if not plugin_update and not companion_update then
-        log_info("already up to date", plugin_version, companion_version or "")
-        return true, "up_to_date"
-    end
-    return true, release.version
+    return self:check_version(daemon, release_or_err.version)
 end
 
-local function install_release(daemon, release)
+function Updater:check_version(daemon, version)
+    local plugin_version = daemon:plugin_version()
+    local companion_version = daemon:is_android() and daemon:android_companion_version() or nil
+    log_info("version comparison", "release=", version, "plugin=", plugin_version,
+        "companion=", companion_version or "")
+    if version_gt(version, plugin_version) or (companion_version and version_gt(version, companion_version)) then
+        return true, version
+    end
+    return true, "up_to_date"
+end
+
+local function install_release(release, archive_path, progress)
     if not release then
         return false, _("No compatible ZenPM release is available for this platform.")
     end
@@ -566,17 +589,20 @@ local function install_release(daemon, release)
     probe_file:close()
     os.remove(probe)
 
-    local zip_path = plugins_dir .. "/.zenpm-update.zip"
+    local zip_path = archive_path or plugins_dir .. "/.zenpm-update.zip"
     local stage_dir = plugins_dir .. "/.zenpm-update-stage"
     local staged_plugin = stage_dir .. "/" .. RELEASE_ROOT
     local backup_dir = plugins_dir .. "/." .. plugin_name .. ".backup"
     local had_plugin = is_dir(plugin_dir)
     remove_tree(stage_dir)
     remove_tree(backup_dir)
-    os.remove(zip_path)
-
-    local downloaded, download_err = download(release.asset.browser_download_url, zip_path, release.asset.digest)
-    if not downloaded then return false, download_err end
+    if not archive_path then
+        os.remove(zip_path)
+        local downloaded, download_err = download(release.asset.browser_download_url, zip_path, release.asset.digest,
+            progress and function(done) progress("downloading", done, release.asset.size) end)
+        if not downloaded then return false, download_err end
+        if progress then progress("installing") end
+    end
     if not Util.ensure_dir(stage_dir) then
         os.remove(zip_path)
         log_warn("could not create update staging directory")
@@ -607,24 +633,37 @@ local function install_release(daemon, release)
     return true, release.version
 end
 
-function Updater:update(daemon, allow_prerelease, force_refresh)
+-- Only consume files created by the backend in ZenPM's shared temp directory.
+function Updater:install_download(daemon, update)
+    if type(update.archive) ~= "string" or not update.archive:match("^zenpm%-update%-%d+%.zip$") then
+        return false, _("Could not verify the update download.")
+    end
+    local path = daemon:state_home() .. "/tmp/" .. update.archive
+    local verified, err = verify_archive(path, update.digest)
+    if not verified then return false, err end
+    local installed, result = install_release(update, path)
+    os.remove(path)
+    return installed, result
+end
+
+function Updater:update(daemon, allow_prerelease, force_refresh, progress)
     local ok, release_or_err = latest_release(daemon, allow_prerelease, force_refresh)
     if not ok then return false, release_or_err end
     local release = release_or_err
     if not release or not version_gt(release.tag, daemon:plugin_version()) then
         return true, "up_to_date"
     end
-    return install_release(daemon, release)
+    return install_release(release, nil, progress)
 end
 
-function Updater:reinstall(daemon, tag, allow_prerelease, force_refresh)
+function Updater:reinstall(daemon, tag, allow_prerelease, force_refresh, progress)
     local releases, err = fetch_releases(daemon, force_refresh)
     if not releases then return false, err end
     local wanted = tostring(tag or "")
     for _i, release in ipairs(releases) do
         local entry = find_asset(release, daemon)
         if entry and entry.tag == wanted and (allow_prerelease or not entry.prerelease) then
-            return install_release(daemon, entry)
+            return install_release(entry, nil, progress)
         end
     end
     return false, _("The selected ZenPM version is not available for this platform.")

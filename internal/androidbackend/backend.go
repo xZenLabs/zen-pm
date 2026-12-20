@@ -93,6 +93,7 @@ func serve(home, logHome string, port int) {
 	pkgs := pkg.New(st, repos, platform.AndroidKOReader)
 	server.Version = Version
 	srv := server.New(st, repos, pkgs, port)
+	srv.KOReaderUpdateDir = filepath.Join(logHome, "tmp")
 	srv.StartedAt = startedAt
 	srv.IdleTimeout = idleTimeout
 	serverMu.Lock()

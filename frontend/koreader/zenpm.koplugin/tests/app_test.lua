@@ -224,6 +224,15 @@ package.preload["ui/theme"] = function()
     }
 end
 local updater_stub = {
+    target = function() return "linux" end,
+    check_version = function(_i, daemon, version)
+        assert(version == "1.7.5")
+        return true, daemon:plugin_version() == version and "up_to_date" or version
+    end,
+    install_download = function(_i, _j, update)
+        assert(update.archive == "zenpm-update-123.zip")
+        return true, update.version
+    end,
     update = function()
         return true, "1.2.4-beta3"
     end,
@@ -405,6 +414,7 @@ do
         view = {},
         state = { beta_updates = false },
         daemon = {
+            plugin_version = function() return "1.0" end,
             ensure = function()
                 assert(ReaderUI.instance == nil)
                 table.insert(events, "reconnect")
@@ -413,6 +423,7 @@ do
             is_android = function() return false end,
         },
         client = {
+            download_zenpm_update = function() return false, "missing", 404 end,
             package_action = function()
                 assert(ReaderUI.instance == nil)
                 table.insert(events, "install")
@@ -1794,6 +1805,7 @@ local reinstalled_result
 App.apply_update({
     state = { beta_updates = true },
     daemon = {
+        plugin_version = function() return "1.0" end,
         is_android = function() return true end,
         request_android_update = function(_i, allow_prerelease)
             companion_update_requests = companion_update_requests + 1
@@ -1803,6 +1815,7 @@ App.apply_update({
         stop_standalone_backend = function() end,
     },
     client = {
+        download_zenpm_update = function() return false, "missing", 404 end,
         scan_installed_plugins = function()
             reinstalled_scan_calls = reinstalled_scan_calls + 1
             return true
@@ -1831,10 +1844,12 @@ local updated_result
 App.apply_update({
     state = { beta_updates = false },
     daemon = {
+        plugin_version = function() return "1.0" end,
         is_android = function() return false end,
         stop_standalone_backend = function() end,
     },
     client = {
+        download_zenpm_update = function() return false, "missing", 404 end,
         scan_installed_plugins = function()
             updated_scan_calls = updated_scan_calls + 1
             return true
@@ -1859,9 +1874,11 @@ local failed_update_result
 App.apply_update({
     state = { beta_updates = false },
     daemon = {
+        plugin_version = function() return "1.0" end,
         is_android = function() return false end,
     },
     client = {
+        download_zenpm_update = function() return false, "missing", 404 end,
         post_log = function(_i, message)
             persisted_update_failure = message
             return true
@@ -1877,6 +1894,142 @@ assert(failed_update_result[1] == false)
 assert(failed_update_result[2] == "Update failed: attempt to call a nil value")
 assert(persisted_update_failure == "ZenPM update failed: attempt to call a nil value")
 assert(logged_warnings[#logged_warnings] == persisted_update_failure)
+
+do
+    status_message = nil
+    local socket = require("socket")
+    local saved_time, now = socket.gettime, 0
+    socket.gettime = function() return now end
+    local check_app = setmetatable({
+        state = {},
+        daemon = { plugin_version = function() return "1.7.5" end },
+        client = { check_zenpm_update = function() return false, "missing", 404 end },
+        run_update_task = function(self, _task, trap, callback, _force, timeout)
+            assert(self:package_progress_view().detail == "Checking for update...")
+            assert(next(trap) == nil and timeout == 30)
+            callback(true) -- The subprocess exited without returning a result.
+        end,
+    }, { __index = App })
+    check_app:start_update()
+    assert(modal_message == "Update failed: Could not read GitHub release information.")
+    assert(not check_app.busy and not check_app:package_progress_view())
+
+    check_app.run_update_task = function() error("backend checks should never fork KOReader") end
+    check_app.client.check_zenpm_update = function(_i, target)
+        assert(target == "linux")
+        return true, { operation_id = "123" }
+    end
+    local status = { status = "succeeded", update = { version = "1.7.5" } }
+    check_app.client.package_operation = function(_i, id)
+        assert(id == "123" and check_app:package_progress_view().detail == "Checking for update...")
+        if status.status == "running" then now = now + 30 end
+        return true, status
+    end
+    check_app:start_update()
+    assert(not check_app.busy and not check_app:package_progress_view() and status_message == nil)
+    assert(modal_message == "ZenPM is up to date.")
+
+    local modals = require("ui/modals")
+    local confirm, prompt = modals.confirm
+    modals.confirm = function(text) prompt = text end
+    check_app.daemon.plugin_version = function() return "1.7.4" end
+    check_app:start_update()
+    assert(prompt == "ZenPM update v1.7.5 is available. Update now?")
+    modals.confirm = confirm
+    status = { status = "failed", error = "Could not connect to GitHub" }
+    check_app:start_update()
+    assert(modal_message == "Update failed: Could not connect to GitHub")
+    assert(not check_app.busy and not check_app:package_progress_view())
+    status = { status = "running" }
+    check_app:start_update()
+    assert(modal_message:find("update check timed out", 1, true))
+    assert(not check_app.busy and not check_app:package_progress_view())
+    socket.gettime = saved_time
+end
+
+-- Exercise the real package poller. A queued self-update owns the last
+-- queue position, and a Settings update has the same banner without a batch.
+do (function()
+    local ui = require("ui/uimanager")
+    local schedule = ui.scheduleIn
+    local tick
+    ui.scheduleIn = function(_i, _j, callback) tick = callback end
+    for _i, mode in ipairs({ "settings", "queue", "reinstall", "failure", "cancel", "current", "lost" }) do
+        local tag = mode == "reinstall" and "v1.2.3" or nil
+        local result, installed, scanned, restarted, cancelled
+        local status = { status = "running", stage = "downloading", bytes_done = 1024, bytes_total = 4096 }
+        local app = setmetatable({
+            state = { beta_updates = true },
+            daemon = {
+                is_android = function() return false end,
+                plugin_version = function() return "1.0" end,
+                stop_standalone_backend = function() assert(installed) end,
+            },
+            client = {
+                download_zenpm_update = function(_j, target, version, release, beta)
+                    assert(target == "linux" and version == "1.0" and release == tag and beta)
+                    return true, { operation_id = "42" }
+                end,
+                package_operation = function(_j, id)
+                    assert(id == "42")
+                    if not status then return false, "missing", 404 end
+                    return true, status
+                end,
+                cancel_package_operation = function(_j, id)
+                    assert(id == "42")
+                    cancelled = true
+                    return true, { status = "running", cancel_requested = true }
+                end,
+                scan_installed_plugins = function() scanned = true end,
+            },
+            start_backend_then_reload = function() restarted = true end,
+            run_update_task = function(self, task, trap, callback)
+                assert(next(trap) == nil)
+                local banner = self:package_progress_view()
+                assert(banner.detail == "Installing..." and not banner.cancellable)
+                installed = true
+                callback(true, task())
+            end,
+        }, { __index = App })
+        if mode == "queue" or tag or mode == "cancel" then
+            app.active_batch = { operations = { {}, { name = "ZenPM" } }, index = 2 }
+        end
+        status_message = nil
+        app:apply_update(tag, function(...) result = { ... } end)
+        assert(app.busy and not result and status_message == nil)
+        tick()
+        local banner = app:package_progress_view()
+        assert(banner.percent == 25 and banner.fill == 0.25)
+        assert(banner.detail == "Downloading · 1 KB of 4 KB")
+        assert(banner.cancellable == (mode == "queue" or mode == "cancel"))
+        assert(banner.title == (app.active_batch and "Queue 2/2: " or "")
+            .. (tag and "Reinstalling ZenPM" or "Updating ZenPM"))
+        if mode == "failure" then
+            status = { status = "failed", error = "connection reset" }
+        elseif mode == "lost" then
+            status = nil
+        elseif mode == "cancel" then
+            app:cancel_package_progress()
+            assert(cancelled)
+            status = { status = "cancelled" }
+        elseif mode == "current" then
+            status = { status = "succeeded", update = { version = "up_to_date" } }
+        else
+            status = { status = "succeeded", update = { version = "1.2.3", archive = "zenpm-update-123.zip" } }
+        end
+        tick()
+        assert(not app.busy and status_message == nil)
+        assert(app.active_batch or not app:package_progress_view())
+        if mode == "settings" or mode == "queue" or tag then
+            assert(result[1] and result[2] == "1.2.3" and installed and scanned and restarted)
+        else
+            assert(not installed and not scanned and not restarted)
+            assert(result[1] == (mode == "current"))
+            assert((result[3] == true) == (mode == "cancel"))
+        end
+    end
+    ui.scheduleIn = schedule
+end)() end
 
 local selected_zenpm_release
 App.confirm_package_version({
@@ -3728,7 +3881,7 @@ do
         App.cancel_package_progress(app)
         assert(modal_rows == nil and #cancel_requests == 2 and cancel_requests[2] == "op-9")
         assert(App.package_progress_view(app).detail == "Finishing before it stops...")
-        -- ZenPM's own update cannot be cancelled: no X.
+        -- The plugin swap cannot be cancelled.
         op = { name = "ZenPM", action = "update", operation_id = "op-z" }
         App.set_package_progress(app, op, batch)
         app.state.package_progress.no_cancel = true

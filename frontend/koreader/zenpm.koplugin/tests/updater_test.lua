@@ -106,7 +106,7 @@ end
 package.preload["ltn12"] = function()
     return { sink = {
         table = function(target) return function(chunk) table.insert(target, chunk) end end,
-        file = function(file) return function(chunk) assert(file:write(chunk)) end end,
+        file = function(file) return function(chunk) assert(file:write(chunk)) return 1 end end,
     } }
 end
 
@@ -141,6 +141,14 @@ assert(resolver_refreshes == 4)
 resolver_symbol = nil
 ok, version = Updater:check(daemon, true)
 assert(ok and version == "1.0.1-beta1")
+
+local android_daemon = {
+    is_android = function() return true end,
+    plugin_version = function() return "1.7.5" end,
+    android_companion_version = function() return "1.7.4" end,
+}
+ok, version = Updater:check_version(android_daemon, "1.7.5")
+assert(ok and version == "1.7.5")
 
 local ereader_daemon = {
     detect_platform = function() return "ereader" end,
@@ -219,12 +227,55 @@ end
 response_codes = { 200, 302 }
 simulate_archive = "https://release-assets.githubusercontent.com/example/archive.zip"
 response_headers = { location = simulate_archive }
-local update_ok, update_err = Updater:update(daemon, true, true)
+local progress = {}
+releases[1].assets[1].size = 64
+local update_ok, update_err = Updater:update(daemon, true, true, function(stage, done, total)
+    assert(stage == "downloading" and total == 64)
+    table.insert(progress, done)
+end)
+assert(progress[#progress - 1] == #"partial archive" and progress[#progress] == #"complete archive")
 assert(not update_ok and update_err == "Connection to release-assets.githubusercontent.com timed out (timeout).")
 assert(archive_requests == 2)
 assert(io.open(token_home .. "/.zenpm-update.zip", "rb") == nil)
 response_headers = nil
+-- A completed backend download is verified before extraction. It must
+-- never trigger another request or touch paths outside the staging area.
+local archive_name = "zenpm-update-123.zip"
+local archive_path = token_home .. "/tmp/" .. archive_name
+local digest = releases[1].assets[1].digest
+local update = { version = "1.0.1-beta1", archive = archive_name, digest = digest }
+local actual = string.rep("0", 64)
+package.preload["ffi/sha2"] = function()
+    return { sha256 = function() return function(data)
+        if not data then return actual end
+        assert(data == "test archive")
+    end end }
+end
+execute("mkdir -p " .. token_home .. "/tmp")
+local function stage()
+    local file = assert(io.open(archive_path, "wb"))
+    file:write("test archive")
+    file:close()
+end
+before = request_count
+stage()
+assert(not Updater:install_download(daemon, { archive = "../" .. archive_name, digest = digest }))
+update_ok, update_err = Updater:install_download(daemon, update)
+assert(not update_ok and update_err == "Downloaded update checksum did not match.")
+assert(not io.open(archive_path, "rb"))
+actual = digest:sub(8)
+stage()
+require("zenpm_util").ensure_dir = function() return true end
+require("ffi/archiver").Reader = { new = function()
+    return { open = function(_i, path)
+        assert(path == archive_path)
+        return false
+    end }
+end }
+update_ok, update_err = Updater:install_download(daemon, update)
+assert(not update_ok and update_err == "Could not open update archive.")
+assert(not io.open(archive_path, "rb") and before == request_count)
 os.execute = execute
-os.execute("rmdir " .. token_home)
+os.execute("rmdir " .. token_home .. "/tmp " .. token_home)
 
 print("updater tests passed")

@@ -188,9 +188,10 @@ func (m *Manager) ScanKOReaderPlugins(pluginDirs []string) (KOReaderPluginScanRe
 			}
 
 			previous, exists := installedByID[id]
-			// ponytail: keep the highest known version; split selected/self-reported versions if external downgrades must be tracked.
+			// Other plugins can report stale metadata. ZenPM ships the build
+			// version itself, including after a local rebuild or downgrade.
 			if exists && previous.Version != "" && previous.Version != "0.0.0" &&
-				(version == "0.0.0" || releases.VersionGreater(previous.Version, version)) {
+				(version == "0.0.0" || (module != "zenpm" && releases.VersionGreater(previous.Version, version))) {
 				version = previous.Version
 			}
 			current := state.InstalledEntry{
@@ -457,7 +458,22 @@ func sameKOReaderPluginVersion(left, right string) bool {
 	return left != "" && left != "0.0.0" && left == right
 }
 
+func pluginVersionFile(pluginPath string) string {
+	data, err := os.ReadFile(filepath.Join(pluginPath, "VERSION"))
+	if err != nil {
+		return ""
+	}
+	first, _, _ := strings.Cut(string(data), "\n")
+	return strings.TrimSpace(first)
+}
+
 func koreaderPluginVersion(pluginPath string) (string, error) {
+	// Match Daemon:plugin_version() even when a dev build only changed VERSION.
+	if filepath.Base(pluginPath) == "zenpm.koplugin" {
+		if version := pluginVersionFile(pluginPath); version != "" {
+			return version, nil
+		}
+	}
 	if data, err := os.ReadFile(filepath.Join(pluginPath, "_meta.lua")); err == nil {
 		match := koreaderMetaVersion.FindSubmatch(data)
 		if len(match) >= 2 {
@@ -467,10 +483,8 @@ func koreaderPluginVersion(pluginPath string) (string, error) {
 		}
 	}
 
-	if data, err := os.ReadFile(filepath.Join(pluginPath, "VERSION")); err == nil {
-		if version := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0]); version != "" {
-			return version, nil
-		}
+	if version := pluginVersionFile(pluginPath); version != "" {
+		return version, nil
 	}
 
 	if data, err := os.ReadFile(filepath.Join(pluginPath, "BUILD_INFO.json")); err == nil {

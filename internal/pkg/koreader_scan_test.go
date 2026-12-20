@@ -204,6 +204,24 @@ func TestScanKOReaderPluginsKeepsKnownInstalledVersionWhenMetadataHasNone(t *tes
 	}
 }
 
+func TestScanKOReaderPluginsTracksZenPMRebuild(t *testing.T) {
+	manager, st, plugins := newKOReaderScanner(t, []state.CatalogEntry{{
+		ID: "zenpm", Name: "ZenPM", Repo: "ZenLabs", Platforms: []string{"koreader"}, PluginModule: "zenpm",
+	}})
+	path := writeKOReaderPlugin(t, plugins, "zenpm", `return { version = "1.7.6" }`)
+	for _, version := range []string{"1.7.6", "1.7.4", "1.7.5"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "VERSION"), []byte(version+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.ScanKOReaderPlugins(nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, got := st.IsInstalled("zenpm"); got != version {
+			t.Fatalf("installed ZenPM = %q, want %q", got, version)
+		}
+	}
+}
+
 func TestScanKOReaderPluginsKeepsHigherTrackedReleaseWhenMetadataLags(t *testing.T) {
 	manager, st, plugins := newKOReaderScanner(t, []state.CatalogEntry{{
 		ID: "reader", Name: "Reader", Repo: "ZenLabs", Platforms: []string{"koreader"}, PluginModule: "reader",

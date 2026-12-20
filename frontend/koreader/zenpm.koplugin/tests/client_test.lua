@@ -86,6 +86,15 @@ assert(ok and response == '{"ok":true}')
 assert(unix_request.path == "/packages/readerbackdrop-test/preview?async=1")
 assert(unix_request.timeout == 4)
 
+ok, response = client:check_zenpm_update("macos", true)
+assert(ok and response.ok)
+assert(unix_request.method == "POST" and unix_request.path == "/koreader/update/check?target=macos&beta=1")
+
+ok, response = client:download_zenpm_update("ereader", "1.0", "v2+beta", true)
+assert(ok and response.ok)
+assert(unix_request.method == "POST")
+assert(unix_request.path == "/koreader/update?target=ereader&current=1.0&release=v2%2Bbeta&beta=1")
+
 ok, response = client:scan_installed_plugins()
 assert(ok and response.ok)
 assert(unix_request.method == "POST")

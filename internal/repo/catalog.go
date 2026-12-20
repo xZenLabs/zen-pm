@@ -1184,6 +1184,10 @@ func FetchToFileContext(ctx context.Context, rawURL string, file *os.File) error
 	if err != nil {
 		return err
 	}
+	return fetchToFileHTTP(ctx, rawURL, file, client)
+}
+
+func fetchToFileHTTP(ctx context.Context, rawURL string, file *os.File, client *http.Client) error {
 	for attempt := 1; attempt <= packageDownloadAttempts; attempt++ {
 		if err := file.Truncate(0); err != nil {
 			return err

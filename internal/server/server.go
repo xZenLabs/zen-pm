@@ -45,6 +45,10 @@ type Server struct {
 	// companion so its foreground service does not remain alive indefinitely.
 	IdleTimeout time.Duration
 
+	// KOReaderUpdateDir is shared with the plugin even when the backend
+	// runs in the Android companion's private storage.
+	KOReaderUpdateDir string
+
 	mu             sync.Mutex
 	httpServer     *http.Server
 	listener       net.Listener
@@ -97,6 +101,8 @@ type packageOperation struct {
 	// left out when the server did not give a size.
 	BytesDone  int64 `json:"bytes_done,omitempty"`
 	BytesTotal int64 `json:"bytes_total,omitempty"`
+
+	Update *koreaderUpdate `json:"update,omitempty"`
 
 	cancel context.CancelFunc
 }
@@ -165,6 +171,7 @@ type pkgJSON struct {
 func New(st *state.State, repos *repo.Manager, pkgs *pkg.Manager, port int) *Server {
 	srv := &Server{st: st, repos: repos, pkgs: pkgs, port: port, done: make(chan struct{})}
 	if st != nil {
+		srv.KOReaderUpdateDir = st.TmpDir
 		srv.readmeImages = readmeimages.New(filepath.Join(st.CacheDir, "readme-images"))
 	}
 	return srv
@@ -206,6 +213,8 @@ func (s *Server) listenAndServe(addr string, bind func() (net.Listener, error)) 
 	mux.HandleFunc("/repos/", s.wrap(s.handleRepoByName))
 	mux.HandleFunc("/repo/refresh", s.wrap(s.handleRepoRefresh))
 	mux.HandleFunc("/koreader/plugins/scan", s.wrap(s.handleKOReaderPluginScan))
+	mux.HandleFunc("/koreader/update", s.wrap(s.handleKOReaderUpdate))
+	mux.HandleFunc("/koreader/update/check", s.wrap(s.handleKOReaderUpdate))
 	mux.HandleFunc("/packages", s.wrap(s.handlePackageList))
 	mux.HandleFunc("/packages/update", s.wrap(s.handlePackageUpdate))
 	mux.HandleFunc("/packages/", s.wrap(s.handlePackageAction))

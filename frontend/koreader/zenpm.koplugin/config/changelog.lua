@@ -123,6 +123,7 @@ return {
         "Fix: slow changelogs",
         "Say why a README or release notes could not load",
         "Keep ZenPM responsive during repository refreshes and show which sources could not load",
+        "ZenPM updates and reinstalls download in the background and show progress in the banner",
         "Start update downloads without a separate probe and retry timeouts",
         "Limit memory used by bug report logs and show where to report submission errors",
         "Fix: plugins failing to install when the zip name doesn't match the plugin folder, e.g. Paperdots",

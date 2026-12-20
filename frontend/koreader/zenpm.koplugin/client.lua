@@ -408,6 +408,19 @@ function Client:package_action(id, action, asset, release, direct_github)
     return self:request("POST", path, nil)
 end
 
+function Client:check_zenpm_update(target, beta)
+    local path = "/koreader/update/check?target=" .. url_encode(target)
+    if beta then path = path .. "&beta=1" end
+    return self:request("POST", path, nil)
+end
+
+function Client:download_zenpm_update(target, current, release, beta)
+    local path = "/koreader/update?target=" .. url_encode(target) .. "&current=" .. url_encode(current)
+    if release then path = path .. "&release=" .. url_encode(release) end
+    if beta then path = path .. "&beta=1" end
+    return self:request("POST", path, nil)
+end
+
 function Client:package_operation(id, timeout)
     return self:request("GET", "/package-operations/" .. url_encode(id), nil, timeout)
 end

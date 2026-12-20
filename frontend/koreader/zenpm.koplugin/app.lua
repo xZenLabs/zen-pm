@@ -231,10 +231,12 @@ function App:run_update_task(task, trap_widget, on_done, force_in_process, timeo
     -- Forking with live EGL state aborts KOReader on SDL/Wayland desktop.
     -- Android's JNI-backed runtime can likewise exit without returning the
     -- updater result to Trapper. Kobo self-updates can fail before entering
-    -- the updater when forked, so keep them in the parent process too.
+    -- the updater when forked, and the macOS emulator can return no result.
+    -- Keep the local installation step in process on those platforms.
     if force_in_process
         or self.daemon:is_android()
         or self.daemon:detect_platform() == "kobo"
+        or (self.daemon:detect_platform() == "host" and jit and jit.os == "OSX")
         or is_sdl_wayland_desktop() then
         run_in_process()
         return
@@ -1825,7 +1827,6 @@ function App:run_next_queue_operation(batch)
     if not entry or batch.stop_requested then
         -- Actions added from now on wait for a new pass.
         batch.finishing = true
-        Modals.close_status()
         self:finish_queue_batch(batch)
         return
     end
@@ -1845,11 +1846,6 @@ function App:run_next_queue_operation(batch)
             UIManager:nextTick(function()
                 self:run_next_queue_operation(batch)
             end)
-        end
-        if not entry.self_reinstall then
-            -- ZenPM's own update shows its own progress; it cannot be cancelled.
-            App.set_package_progress(self, { name = entry.name, action = "update" }, batch)
-            if self.state and self.state.package_progress then self.state.package_progress.no_cancel = true end
         end
         if entry.self_reinstall then
             self:run_package_action(entry.pkg, "uninstall", nil, nil, {
@@ -2089,6 +2085,11 @@ function App:refresh_catalog_on_open()
     UIManager:scheduleIn(1, function() poll(1) end)
 end
 
+local function install_running(state)
+    local progress = state and state.package_progress
+    return state and (state.queue_running or progress and progress.op.action ~= "check")
+end
+
 function App:intercept_koreader_exit()
     if self.exit_hook then return end
     local menu = self.plugin and self.plugin.ui and self.plugin.ui.menu
@@ -2099,7 +2100,7 @@ function App:intercept_koreader_exit()
     self.exit_original = original
     self.exit_hook = function(menu_self, ...)
         -- Exiting stops the backend, which would cut a running install short.
-        if self.state and self.state.queue_running then
+        if install_running(self.state) then
             local args, count = { ... }, select("#", ...)
             Modals.confirm(
                 _("Packages are still being installed. Exit anyway? Unfinished actions will stop."),
@@ -2138,9 +2139,8 @@ function App:close()
     self.backend_health_check_generation = (self.backend_health_check_generation or 0) + 1
     self.backend_health_check_scheduled = false
     if self.daemon and type(self.daemon.is_android) == "function" and self.daemon:is_android() then
-        if self.state and self.state.queue_running then
-            -- The queue keeps running after ZenPM closes; the backend stops
-            -- when it is done.
+        if install_running(self.state) then
+            -- Keep the backend alive until the last download finishes.
             self.stop_backend_when_idle = true
         else
             self.daemon:stop_standalone_backend()
@@ -4501,13 +4501,14 @@ local function relayout_progress(app)
     if view and type(view.refresh) == "function" then App.refresh(app) end
 end
 
-function App:set_package_progress(op, batch)
+function App:set_package_progress(op, batch, no_cancel)
     if not self.state then return end
     local shown = self.state.package_progress ~= nil
     self.state.package_progress = {
         op = op,
         batch = batch,
         position = type(batch) == "table" and batch.index or nil,
+        no_cancel = no_cancel,
     }
     if shown then
         App.repaint_package_progress(self)
@@ -4555,7 +4556,11 @@ function App:package_progress_view()
     end
     local done, total = progress.done or 0, progress.total or 0
     local detail, percent, fill, step
-    if op.waiting_for_book and not op.cancel_requested then
+    if op.action == "check" then
+        title = op.name
+        detail = _("Checking for update...")
+        step = "check"
+    elseif op.waiting_for_book and not op.cancel_requested then
         detail = _("Waiting for the book to close...")
         step = "book"
     elseif op.cancel_requested then
@@ -4738,6 +4743,9 @@ end
 -- it soon and then every second. Without one each poll reads the whole
 -- package list, so keep the slower pace.
 local function package_poll_delay(op, attempt)
+    -- The desktop release can download in under a second. Sample the first
+    -- five seconds more often, then resume the regular e-reader cadence.
+    if op.on_update and op.action ~= "check" and attempt <= 25 then return 0.2 end
     if op.operation_id and Constants.PACKAGE_OPERATION_POLL_SECONDS then
         if attempt <= 1 and Constants.PACKAGE_OPERATION_FIRST_POLL_SECONDS then
             return Constants.PACKAGE_OPERATION_FIRST_POLL_SECONDS
@@ -4754,12 +4762,25 @@ function App:poll_package_action(op, attempt)
         local max_retries = op.operation_id
             and (Constants.PACKAGE_OPERATION_MAX_POLL_RETRIES or Constants.PACKAGE_ACTION_MAX_POLL_RETRIES)
             or Constants.PACKAGE_ACTION_MAX_POLL_RETRIES
+        if op.check_deadline and socket.gettime() >= op.check_deadline then
+            op.on_result(false, _("Could not connect to GitHub: update check timed out. Check your internet connection and try again."))
+            return
+        end
         if op.operation_id and type(self.client.package_operation) == "function" then
             local status_ok, status, status_code = self.client:package_operation(op.operation_id, PACKAGE_POLL_TIMEOUT)
             if status_ok and type(status) == "table" then
                 operation_status = status.status
                 if operation_status == "running" then
                     App.update_package_progress(self, op, status)
+                elseif operation_status == "succeeded" and op.on_update then
+                    -- Checks and staged downloads return a release to KOReader.
+                    local update = status.update
+                    if type(update) == "table" and type(update.version) == "string" and update.version ~= "" then
+                        op.on_update(update)
+                    else
+                        op.on_result(false, _("Could not read GitHub release information."))
+                    end
+                    return
                 end
                 if operation_status == "cancelled" then
                     self.busy = false
@@ -4779,6 +4800,9 @@ function App:poll_package_action(op, attempt)
                     end
                     detail = _("Package operation status could not be checked. See Debug log.")
                 end
+            elseif status_code == 404 and op.on_update then
+                -- A catalog refresh cannot recover a lost update result.
+                detail = _("Package operation status could not be checked. See Debug log.")
             elseif status_code == 404 then
                 -- Compatibility with a backend restart or an older backend.
                 op.operation_id = nil
@@ -5365,45 +5389,60 @@ function App:current_version()
     return tostring(version):gsub("^v", "")
 end
 
+local function poll_zenpm_update(app, op, started, response)
+    if not started then return op.on_result(false, response) end
+    if type(response) ~= "table" or not response.operation_id then
+        return op.on_result(false, _("Package operation status could not be checked. See Debug log."))
+    end
+    op.operation_id = response.operation_id
+    app:poll_package_action(op, 1)
+end
+
 function App:start_update()
     if busy_notice(self) then return end
     if NetworkMgr:willRerunWhenConnected(function()
         self:start_update()
     end) then return end
     self.busy = true
-    local status = Modals.status(_("Checking for update..."))
-    UIManager:forceRePaint()
-    self:run_update_task(function()
-        return pcall(Updater.check, Updater, self.daemon, self.state.beta_updates, true)
-    end, status, function(completed, called, ok, result)
+    local op = { name = _("ZenPM"), action = "check", check_deadline = socket.gettime() + 30 }
+    App.set_package_progress(self, op)
+    op.on_result = function(ok, result)
         self.busy = false
-        Modals.close_status()
-        if not completed then
+        App.clear_package_progress(self)
+        if op.cancelled then
             Modals.info(_("Update check was cancelled."))
-            return
-        end
-        if not called then
-            log_update_failure(self, ok)
-            Modals.info(_("Update failed: ") .. tostring(ok))
-            return
-        end
-        if not ok then
-            log_update_failure(self, result)
-            Modals.info(_("Update failed: ") .. tostring(result))
-            return
-        end
-        if result == "up_to_date" then
+        elseif not ok or not result then
+            local detail = result or _("Could not read GitHub release information.")
+            log_update_failure(self, detail)
+            Modals.info(_("Update failed: ") .. tostring(detail))
+        elseif result == "up_to_date" then
             Modals.info(_("ZenPM is up to date."))
-            return
+        else
+            Modals.confirm(
+                _("ZenPM update v") .. tostring(result) .. _(" is available. Update now?"),
+                _("Update"),
+                function() self:apply_update() end,
+                true
+            )
         end
+    end
+    op.on_update = function(update)
+        op.on_result(Updater:check_version(self.daemon, update.version))
+    end
 
-        Modals.confirm(
-            _("ZenPM update v") .. tostring(result) .. _(" is available. Update now?"),
-            _("Update"),
-            function() self:apply_update() end,
-            true
-        )
-    end, false, 30)
+    local started, response, code = self.client:check_zenpm_update(Updater:target(self.daemon), self.state.beta_updates)
+    if not started and code == 404 then
+        -- Older backends only support a local check.
+        UIManager:forceRePaint()
+        return self:run_update_task(function()
+            return pcall(Updater.check, Updater, self.daemon, self.state.beta_updates, true)
+        end, {}, function(completed, called, ok, result)
+            op.cancelled = not completed
+            if not called then return op.on_result(false, ok) end
+            op.on_result(ok, result)
+        end, false, 30)
+    end
+    poll_zenpm_update(self, op, started, response)
 end
 
 function App:apply_update(release_tag, on_result)
@@ -5437,31 +5476,32 @@ function App:apply_update(release_tag, on_result)
         companion_update_started = true
     end
     self.busy = true
-    local status = Modals.status(release_tag and _("Reinstalling ZenPM...") or _("Updating ZenPM..."))
-    UIManager:forceRePaint()
-    self:run_update_task(function()
-        if release_tag then
-            return pcall(Updater.reinstall, Updater, self.daemon, release_tag, self.state.beta_updates, true)
-        end
-        return pcall(Updater.update, Updater, self.daemon, self.state.beta_updates, true)
-    end, status, function(completed, called, ok, result)
+    local batch = self.active_batch
+    local entry = batch and batch.operations[batch.index]
+    local op = {
+        id = entry and entry.id or "zenpm-koreader",
+        name = entry and entry.name or _("ZenPM"),
+        action = release_tag and "reinstall" or "update",
+    }
+    -- A reinstall has already removed the old plugin.
+    App.set_package_progress(self, op, batch, release_tag ~= nil)
+
+    local function finish(ok, result)
         self.busy = false
-        Modals.close_status()
-        if not completed then
-            local message = _("Update was cancelled.")
-            if on_result then on_result(false, message) else Modals.info(message) end
-            return
-        end
-        if not called then
-            local message = _("Update failed: ") .. tostring(ok)
-            log_update_failure(self, ok)
-            if on_result then on_result(false, message) else Modals.info(message) end
-            return
+        if not batch then
+            App.clear_package_progress(self)
+            if not ok or result == "up_to_date" then App.stop_backend_if_idle(self) end
         end
         if not ok then
-            local message = _("Update failed: ") .. tostring(result)
-            log_update_failure(self, result)
-            if on_result then on_result(false, message) else Modals.info(message) end
+            local message
+            if op.cancelled then
+                message = _("Update was cancelled.")
+            else
+                result = result or _("The updater exited without returning a result. Check the debug log for details.")
+                message = _("Update failed: ") .. tostring(result)
+                log_update_failure(self, result)
+            end
+            if on_result then on_result(false, message, op.cancelled) else Modals.info(message) end
             return
         end
         if result == "up_to_date" then
@@ -5489,7 +5529,11 @@ function App:apply_update(release_tag, on_result)
         -- Start the new bundled backend now. KOReader still needs a restart to
         -- load the replaced plugin code, but About can immediately report the
         -- version that was just installed.
-        self:start_backend_then_reload()
+        if self.stop_backend_when_idle then
+            self.stop_backend_when_idle = nil
+        else
+            self:start_backend_then_reload()
+        end
         if on_result then
             on_result(true, result)
             return
@@ -5497,7 +5541,49 @@ function App:apply_update(release_tag, on_result)
         Modals.restart_koreader(
             _("ZenPM updated to v") .. tostring(result) .. _(".\n\nRestart KOReader to use the new version."),
             function(reopen_after_restart) self:restart_koreader(reopen_after_restart) end)
-    end)
+    end
+
+    local function install(update)
+        -- Trapper attaches its dismiss callback to this private table. A tap
+        -- while browsing must never interrupt the plugin directory swap.
+        self.state.package_progress.no_cancel = true
+        op.cancel_requested = nil
+        App.update_package_progress(self, op, { stage = update and "installing" or "downloading" })
+        UIManager:forceRePaint()
+        -- Only Android's in-process fallback can repaint from a Lua sink.
+        local function legacy_progress(stage, done, total)
+            local previous = self.package_progress_key
+            App.update_package_progress(self, op, { stage = stage, bytes_done = done, bytes_total = total })
+            if previous ~= self.package_progress_key then UIManager:forceRePaint() end
+        end
+        self:run_update_task(function()
+            if update then
+                return pcall(Updater.install_download, Updater, self.daemon, update)
+            end
+            local progress = self.daemon:is_android() and legacy_progress or nil
+            if release_tag then
+                return pcall(Updater.reinstall, Updater, self.daemon, release_tag, self.state.beta_updates, true, progress)
+            end
+            return pcall(Updater.update, Updater, self.daemon, self.state.beta_updates, true, progress)
+        end, {}, function(completed, called, ok, result)
+            if not completed then op.cancelled = true end
+            if not completed or not called then return finish(false, ok) end
+            finish(ok, result)
+        end)
+    end
+
+    local started, response, code = self.client:download_zenpm_update(
+        Updater:target(self.daemon), self.daemon:plugin_version(), release_tag, self.state.beta_updates)
+    if not started and code == 404 then
+        -- An older companion may still be running during its own update.
+        return install(nil)
+    end
+    op.on_result = finish
+    op.on_update = function(update)
+        if update.version == "up_to_date" then return finish(true, update.version) end
+        install(update)
+    end
+    poll_zenpm_update(self, op, started, response)
 end
 
 function App:image_summary(pkg)

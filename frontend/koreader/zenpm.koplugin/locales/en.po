@@ -957,6 +957,9 @@ msgstr "Submit"
 msgid "Submitting report…"
 msgstr "Submitting report…"
 
+msgid "The updater exited without returning a result. Check the debug log for details."
+msgstr "The updater exited without returning a result. Check the debug log for details."
+
 msgid "The selected ZenPM version is not available for this platform."
 msgstr "The selected ZenPM version is not available for this platform."
 
