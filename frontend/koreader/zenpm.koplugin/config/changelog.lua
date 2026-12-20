@@ -122,5 +122,6 @@ return {
         "Faster uninstalls",
         "Fix: slow changelogs",
         "Say why a README or release notes could not load",
+        "Fix: plugins failing to install when the zip name doesn't match the plugin folder, e.g. Paperdots",
     },
 }
