@@ -164,7 +164,7 @@ local function sha256(path)
     return ok and type(digest) == "string" and digest:lower() or nil
 end
 
-local function request(url, sink, method, token)
+local function request(url, sink, token)
     local ok_https, https = pcall(require, "ssl.https")
     local ok_ltn12, ltn12 = pcall(require, "ltn12")
     if not ok_https or not ok_ltn12 then
@@ -178,6 +178,7 @@ local function request(url, sink, method, token)
     end
     local attempts = sink and 1 or 2
     local code, status
+    local host = url:match("^https://([^/]+)")
     for attempt = 1, attempts do
         -- Legacy libc keeps old DNS servers after Wi-Fi reconnects, including
         -- in forked update workers. Reload the current resolver configuration.
@@ -188,19 +189,21 @@ local function request(url, sink, method, token)
         end)
         local response = {}
         local started_at = socket.gettime()
-        log_info("GitHub request started", method or "GET", url)
+        log_info("GitHub request started", "GET", host)
         if manages_socket_timeout then socketutil:set_timeout(10, 30) end
-        local ok, response_headers
-        ok, code, response_headers, status = https.request{
+        local called, result, request_code, response_headers, request_status = pcall(https.request, {
             url = url,
-            method = method,
+            method = "GET",
+            redirect = false,
             headers = headers,
             sink = sink or ltn12.sink.table(response),
-        }
+        })
         if manages_socket_timeout then socketutil:reset_timeout() end
+        if not called then request_code = result end
+        code, status = request_code, request_status
         local elapsed_ms = math.floor((socket.gettime() - started_at) * 1000)
-        if ok and tonumber(code) then
-            log_info("GitHub request completed", method or "GET", "HTTP", code, "after", elapsed_ms .. "ms")
+        if called and result and tonumber(code) then
+            log_info("GitHub request completed", "GET", host, "HTTP", code, "after", elapsed_ms .. "ms")
             return {
                 code = tonumber(code),
                 headers = response_headers,
@@ -208,51 +211,27 @@ local function request(url, sink, method, token)
                 status = status,
             }
         end
-        log_warn("GitHub request failed after", elapsed_ms .. "ms", code or status or "request failed")
+        log_warn("GitHub request failed", "GET", host, elapsed_ms .. "ms", code or status or "request failed")
         if attempt < attempts and socket.sleep then socket.sleep(0.1) end
     end
-    return nil, _("Could not connect to GitHub: ") .. tostring(code or status or _("request failed"))
+    local detail = code or status or _("request failed")
+    if detail == "wantread" or detail == "wantwrite" or detail == "timeout" then
+        return nil, string.format(_("Connection to %s timed out (%s)."), host, detail), true
+    end
+    return nil, _("Could not connect to GitHub: ") .. tostring(detail) .. " (" .. host .. ")"
 end
 
 local function resolve_redirect(base_url, location)
     if type(location) ~= "string" or location == "" then return nil end
-    if location:match("^https?://") then return location end
+    if location:match("^%a[%w.+-]*:") then return location end
     local scheme, host, path = base_url:match("^(https?)://([^/%?#]+)([^#]*)$")
     if not scheme or not host then return nil end
+    if location:sub(1, 2) == "//" then return scheme .. ":" .. location end
     if location:sub(1, 1) == "/" then
         return scheme .. "://" .. host .. location
     end
     local dir = (path or "/"):match("^(.*)/") or "/"
     return scheme .. "://" .. host .. dir .. "/" .. location
-end
-
-local function resolved_download_url(url)
-    local resolved = url
-    for _i = 1, 5 do
-        if not valid_download_url(resolved) then
-            log_warn("download URL failed trust validation")
-            return nil, _("GitHub supplied an untrusted download URL.")
-        end
-        local response, err = request(resolved, nil, "HEAD")
-        if not response then
-            log_warn("download URL probe failed", err)
-            return nil, err
-        end
-        if response.code ~= 301 and response.code ~= 302 and response.code ~= 307 and response.code ~= 308 then
-            if response.code ~= 200 then
-                log_warn("download URL probe returned HTTP", response.code or response.status or "?")
-                return nil, _("GitHub download returned HTTP ") .. tostring(response.code or "?")
-            end
-            return resolved
-        end
-        resolved = resolve_redirect(resolved, response.headers and response.headers.location)
-        if not resolved then
-            log_warn("download URL redirect was invalid")
-            return nil, _("GitHub supplied an invalid download redirect.")
-        end
-    end
-    log_warn("download URL exceeded redirect limit")
-    return nil, _("GitHub download redirected too many times.")
 end
 
 local function find_asset(release, daemon)
@@ -367,7 +346,7 @@ local function fetch_releases(daemon, force_refresh)
     local url = RELEASES_URL
     if force_refresh then url = url .. "&cache_bust=" .. tostring(os.time()) end
     local token = github_token(daemon)
-    local response, err = request(url, nil, nil, token)
+    local response, err = request(url, nil, token)
     local retry_context = ""
     if response and response.code == 401 and token then
         retry_context = _("Authenticated GitHub request returned HTTP 401; anonymous retry failed: ")
@@ -392,28 +371,50 @@ local function fetch_releases(daemon, force_refresh)
     return releases
 end
 
-local function download(url, path, digest)
-    local resolved, resolve_err = resolved_download_url(url)
-    if not resolved then
-        return false, resolve_err
-    end
+local function fetch_archive(url, path)
     local ok_ltn12, ltn12 = pcall(require, "ltn12")
     if not ok_ltn12 then
         log_warn("download support is unavailable")
         return false, _("Download support is unavailable in this KOReader build.")
     end
-    local file, err = io.open(path, "wb")
-    if not file then
-        log_warn("could not create update archive", err)
-        return false, tostring(err)
+    local redirects, retried = 0, false
+    while redirects <= 5 do
+        if not valid_download_url(url) then
+            return false, _("GitHub supplied an untrusted download URL.")
+        end
+        -- Start with an empty file on each request. Redirects can carry a body
+        -- and a timed-out download can leave part of an archive behind.
+        local file, err = io.open(path, "wb")
+        if not file then
+            log_warn("could not create update archive", err)
+            return false, tostring(err)
+        end
+        local response, request_err, timed_out = request(url, ltn12.sink.file(file))
+        pcall(file.close, file)
+        if not response then
+            if not timed_out or retried then return false, request_err end
+            retried = true
+        elseif response.code == 200 then
+            return true
+        elseif response.code == 301 or response.code == 302 or response.code == 303
+            or response.code == 307 or response.code == 308 then
+            url = resolve_redirect(url, response.headers and response.headers.location)
+            if not url then return false, _("GitHub supplied an invalid download redirect.") end
+            redirects = redirects + 1
+        else
+            return false, _("GitHub download returned HTTP ") .. tostring(response.code)
+        end
     end
+    return false, _("GitHub download redirected too many times.")
+end
+
+local function download(url, path, digest)
     log_info("downloading update archive")
-    local response, request_err = request(resolved, ltn12.sink.file(file))
-    pcall(file.close, file)
-    if not response or response.code ~= 200 then
+    local downloaded, err = fetch_archive(url, path)
+    if not downloaded then
         os.remove(path)
-        log_warn("update download failed", request_err or (response and response.code) or "?")
-        return false, request_err or _("Download failed with HTTP ") .. tostring(response and response.code or "?")
+        log_warn("update download failed", err)
+        return false, err
     end
     if valid_digest(digest) then
         local actual = sha256(path)

@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -63,6 +64,8 @@ func describeFetchError(err error, rawURL string) fetchFailure {
 		failure.Message = fmt.Sprintf("Could not verify the security certificate of %s.", site)
 	case errors.As(err, &netErr) && netErr.Timeout():
 		failure.Message = fmt.Sprintf("Timed out waiting for %s. Check the network connection, then try again.", site)
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		failure.Message = "The connection closed before the download finished. Try again on a different network."
 	case errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ECONNRESET):
 		failure.Message = fmt.Sprintf("Could not connect to %s. Check the network connection, then try again.", site)
 	default:

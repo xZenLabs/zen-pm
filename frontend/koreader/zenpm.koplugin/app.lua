@@ -2129,6 +2129,10 @@ end
 function App:close()
     self:restore_koreader_exit()
     self.catalog_refreshing = false
+    if self.manual_repo_refresh then
+        Modals.close_status(self.manual_repo_refresh.status)
+        self.manual_repo_refresh = nil
+    end
     -- Scheduled callbacks cannot be removed portably across KOReader builds.
     -- Invalidate them so reopening ZenPM can start a fresh health-check loop.
     self.backend_health_check_generation = (self.backend_health_check_generation or 0) + 1
@@ -2865,10 +2869,11 @@ function App:prompt_image_source(category_id)
             callback = function()
                 self:prompt_add_source(function()
                     -- A new source lists no packages until the catalog is refreshed.
-                    self:refresh_repos()
-                    if self:has_image_source(category_id) then
-                        self:show_category_details(category_id)
-                    end
+                    self:refresh_repos(function()
+                        if self:has_image_source(category_id) then
+                            self:show_category_details(category_id)
+                        end
+                    end)
                 end)
             end,
         },
@@ -4926,25 +4931,16 @@ local function unavailable_sources(response)
     return table.concat(names, ", ") .. "\n" .. table.concat(reasons, "\n")
 end
 
-function App:refresh_repos()
-    Modals.status(_("Refreshing repositories..."))
-    -- On success the second value is the response; on failure it is the error,
-    -- and the fourth the backend's description of it.
-    local ok, err, status_code, failure = self.client:refresh_repos()
-    Modals.close_status()
+local function finish_repo_refresh(self, ok, result, on_success)
     if not ok then
         local message = _("Refresh failed")
-        local sources = unavailable_sources(failure)
+        local sources = unavailable_sources(result)
         if sources ~= "" then
             message = message .. "\n" .. _("Could not refresh repositories: ") .. sources
         else
-            -- A refresh failure from the local backend can contain the upstream
-            -- HTTP status too; prefer it over the local HTTP 500 response.
-            for code in tostring(err or ""):gmatch("HTTP%s+(%d%d%d)") do
-                status_code = code
-            end
-            if status_code then
-                message = message .. " (HTTP " .. tostring(status_code) .. ")"
+            local detail = type(result) == "table" and result.error or result
+            if type(detail) == "string" and detail ~= "" then
+                message = message .. "\n" .. detail
             end
         end
         Modals.info_for(message, Constants.PACKAGE_ERROR_NOTICE_SECONDS)
@@ -4962,12 +4958,43 @@ function App:refresh_repos()
     local message = found and string.format(_("Updated: %d packages"), #packages) or _("Packages updated")
     local seconds = Constants.PACKAGE_NOTICE_SECONDS
     -- An unavailable source does not stop the others from updating: name it.
-    local failed = unavailable_sources(err)
+    local failed = unavailable_sources(result)
     if failed ~= "" then
         message = message .. "\n" .. _("Could not refresh repositories: ") .. failed
         seconds = Constants.PACKAGE_ERROR_NOTICE_SECONDS
     end
     Modals.info_for(message, seconds)
+    if on_success then on_success() end
+end
+
+function App:refresh_repos(on_success)
+    if self.manual_repo_refresh then return end
+    local started, error_message = self.client:refresh_repos(true)
+    if not started then
+        finish_repo_refresh(self, false, error_message)
+        return
+    end
+
+    local status = Modals.status(_("Refreshing repositories..."))
+    local refresh = { status = status }
+    self.manual_repo_refresh = refresh
+    local function finish(ok, result)
+        self.manual_repo_refresh = nil
+        Modals.close_status(status)
+        finish_repo_refresh(self, ok, result, on_success)
+    end
+    local function poll(attempt)
+        if self.manual_repo_refresh ~= refresh then return end
+        local ok, result = self.client:repo_refresh_status()
+        if ok and type(result) == "table" and result.refreshing == false then
+            finish(result.ok == true, result)
+        elseif attempt < 300 then
+            UIManager:scheduleIn(1, function() poll(attempt + 1) end)
+        else
+            finish(false, not ok and result or _("Timed out waiting for the repository refresh."))
+        end
+    end
+    UIManager:scheduleIn(1, function() poll(1) end)
 end
 
 function App:scan_installed_plugins()

@@ -61,6 +61,10 @@ func TestDescribeFetchErrorExplainsTheCause(t *testing.T) {
 			err:  get(context.DeadlineExceeded),
 			want: "Timed out waiting for utfs.io. Check the network connection, then try again.",
 		},
+		"incomplete response": {
+			err:  get(io.ErrUnexpectedEOF),
+			want: "The connection closed before the download finished. Try again on a different network.",
+		},
 		"refused": {
 			err:  get(&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}),
 			want: "Could not connect to utfs.io. Check the network connection, then try again.",

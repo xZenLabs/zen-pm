@@ -198,6 +198,9 @@ msgstr "Could not connect to GitHub: "
 msgid "Could not connect to GitHub: HTTPS support is unavailable in this KOReader build."
 msgstr "Could not connect to GitHub: HTTPS support is unavailable in this KOReader build."
 
+msgid "Connection to %s timed out (%s)."
+msgstr "Connection to %s timed out (%s)."
+
 msgid "Could not create ZenPM directory: "
 msgstr "Could not create ZenPM directory: "
 
@@ -785,6 +788,9 @@ msgstr "Refresh"
 
 msgid "Refresh failed"
 msgstr "Refresh failed"
+
+msgid "Timed out waiting for the repository refresh."
+msgstr "Timed out waiting for the repository refresh."
 
 msgid "Refreshing repositories..."
 msgstr "Refreshing repositories..."

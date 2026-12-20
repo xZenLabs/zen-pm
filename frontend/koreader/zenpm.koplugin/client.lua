@@ -162,11 +162,14 @@ function Client:request(method, path, body, timeout)
                 timeout and timeout.total or UI_TOTAL_TIMEOUT_SECONDS)
         end
 
-        code, resp_headers, status = socket.skip(1, requester.request(request))
+        local called, result, request_code
+        called, result, request_code, resp_headers, status = pcall(requester.request, request)
 
         if ok_socketutil then
             socketutil:reset_timeout()
         end
+        if not called then request_code = result end
+        code = request_code
         text = table.concat(sink)
     end
 

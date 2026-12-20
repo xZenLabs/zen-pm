@@ -1033,18 +1033,23 @@ local failed_refresh_app = {
         readme_cache = { reader = { readme = "Cached README" } },
     },
     client = {
-        refresh_repos = function()
-            return false, "ZenPM backend returned HTTP 500: upstream returned HTTP 403", 500
+        refresh_repos = function(_i, async)
+            assert(async == true)
+            return true
+        end,
+        repo_refresh_status = function()
+            return true, { refreshing = false, ok = false, error = "upstream returned HTTP 403" }
         end,
     },
 }
 App.refresh_repos(failed_refresh_app)
-assert(modal_message == "Refresh failed (HTTP 403)")
+assert(modal_message == "Refresh failed\nupstream returned HTTP 403")
 assert(failed_refresh_app.state.readme_cache.reader.readme == "Cached README")
 
 -- When every source fails, the backend names them: show that, not its HTTP 500.
-failed_refresh_app.client.refresh_repos = function()
-    return false, "ZenPM backend returned HTTP 500: {}", 500, {
+failed_refresh_app.client.repo_refresh_status = function()
+    return true, {
+        refreshing = false,
         ok = false,
         failed = { { name = "ZenLabs", error = "dial tcp: no route to host" }, { name = "ReaderBackdrop", status = 403 } },
     }
@@ -1059,6 +1064,7 @@ local refreshed_app = {
     },
     client = {
         refresh_repos = function() return true end,
+        repo_refresh_status = function() return true, { refreshing = false, ok = true } end,
     },
     load_packages = function() return true, {} end,
     load_repos = function() end,
@@ -1070,23 +1076,29 @@ assert(modal_message == "Updated: 0 packages")
 
 -- One unavailable source must not stop the others from being reloaded.
 refreshed_app.state.readme_cache.reader = { readme = "Cached README" }
-refreshed_app.client.refresh_repos = function()
+local manual_polls = 0
+refreshed_app.client.repo_refresh_status = function()
+    manual_polls = manual_polls + 1
+    if manual_polls == 1 then return false, "timeout" end
+    if manual_polls == 2 then return true, { refreshing = true } end
     return true, {
-        ok = true, partial = true,
+        refreshing = false, ok = true, partial = true,
         failed = { { name = "ReaderBackdrop", error = "forbidden", status = 403 }, { name = "Offline", error = "timeout" } },
     }
 end
 refreshed_app.load_packages = function() return true, { {}, {} } end
-App.refresh_repos(refreshed_app)
+local refresh_callback_called = false
+App.refresh_repos(refreshed_app, function() refresh_callback_called = true end)
+assert(manual_polls == 3 and refresh_callback_called)
 assert(next(refreshed_app.state.readme_cache) == nil)
 assert(modal_message == "Updated: 2 packages\nCould not refresh repositories: ReaderBackdrop (HTTP 403), Offline")
 
 -- Without a network every source fails for one reason: say it once, after the names.
 do
 local offline_reason = "No network connection. Turn on Wi-Fi, then try again."
-refreshed_app.client.refresh_repos = function()
+refreshed_app.client.repo_refresh_status = function()
     return true, {
-        ok = true, partial = true,
+        refreshing = false, ok = true, partial = true,
         failed = {
             { name = "ZenLabs", error = "lookup repo.zen-labs.org", message = offline_reason },
             { name = "KindleForge", error = "lookup kindleforge", message = offline_reason },
@@ -3303,7 +3315,10 @@ do (function()
         prompt_image_source = App.prompt_image_source,
         add_readerbackdrop = App.add_readerbackdrop,
         prompt_add_source = function(_i, on_added) on_custom_added = on_added end,
-        refresh_repos = function() refreshes = refreshes + 1 end,
+        refresh_repos = function(_i, on_success)
+            refreshes = refreshes + 1
+            on_success()
+        end,
         show_category_details = function(_i, id) table.insert(opened, id) end,
     }
     assert(not image_app:has_readerbackdrop(), "an image left installed must not enable the source")

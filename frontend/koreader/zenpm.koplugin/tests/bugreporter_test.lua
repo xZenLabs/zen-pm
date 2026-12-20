@@ -10,6 +10,7 @@ local confirmation
 local debug_calls = {}
 local restarted = false
 local flushed = false
+local failure_message
 package.preload["device"] = function() return { model = "Test device" } end
 package.preload["dbg"] = function()
     return {
@@ -29,6 +30,7 @@ package.preload["ui/modals"] = function()
             confirmation = { message = message, button = button, callback = callback }
         end,
         notice = function() end,
+        info = function(message) failure_message = message end,
         status = function(message)
             assert(message == "Submitting report…")
             submitting_repainted = false
@@ -50,10 +52,25 @@ package.preload["gettext"] = function() return function(value) return value end 
 local Reporter = require("bugreporter")
 local original_open = io.open
 io.open = function(path, mode)
+    if path == "/tmp/zenpm-bugreporter-test/ZenPM.log" then
+        return {
+            seek = function(_i, whence, offset)
+                if whence == "end" then return 1024 * 1024 end
+                assert(whence == "set" and offset == 1024 * 1024 - 64 * 1024)
+                return offset
+            end,
+            read = function(_i, max_bytes)
+                assert(max_bytes == 64 * 1024)
+                return "ZenPM log"
+            end,
+            close = function() end,
+        }
+    end
     if path == "/tmp/zenpm-bugreporter-test/crash.log" then
         return {
+            seek = function() return 50 end,
             read = function(_i, read_mode)
-                assert(read_mode == "*a")
+                assert(read_mode == 64 * 1024)
                 return "crash first\ndhcpd lease renewal\ncrash last\nDHCpd startup"
             end,
             close = function() end,
@@ -64,7 +81,7 @@ end
 local app = {
     client = {
         get_log = function()
-            return true, "ZenPM log"
+            error("should read the bounded log directly")
         end,
         request = function(_i, method, url, body)
             assert(method == "POST")
@@ -80,6 +97,7 @@ local app = {
     },
     daemon = {
         is_android = function() return false end,
+        state_home = function() return "/tmp/zenpm-bugreporter-test" end,
         koreader_root = function() return nil end,
         plugin_version = function() return "test" end,
     },
@@ -112,16 +130,25 @@ confirmation.callback()
 assert(asked_title)
 
 Reporter:submit(app, "report", "", "")
-assert(uploaded_logs[1] == "ZenPM log")
+assert(uploaded_logs[1] == "[...truncated]\nZenPM log")
 assert(uploaded_logs[2] == "crash first\ncrash last\n")
 assert(#submitted_reports[1].labels == 1)
 assert(submitted_reports[1].labels[1] == "bug")
 
 app.state.beta_updates = true
 Reporter:submit(app, "beta report", "", "")
-io.open = original_open
 
 assert(#submitted_reports[2].labels == 2)
 assert(submitted_reports[2].labels[1] == "bug")
 assert(submitted_reports[2].labels[2] == "beta")
+
+app.client.request = function(_i, _method, url, body)
+    if url:find("/upload", 1, true) then error("upload timeout") end
+    assert(body.body:find("ZenPM log", 1, true))
+    error("submission timeout")
+end
+Reporter:submit(app, "offline report", "", "")
+io.open = original_open
+assert(failure_message:find("submission timeout", 1, true))
+assert(failure_message:find("https://github.com/xZenLabs/zen-pm/issues", 1, true))
 print("bug reporter tests passed")

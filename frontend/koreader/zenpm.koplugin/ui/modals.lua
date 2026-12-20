@@ -111,8 +111,8 @@ function Modals.status(text)
     return status_modal
 end
 
-function Modals.close_status()
-    if status_modal then
+function Modals.close_status(expected)
+    if status_modal and (expected == nil or status_modal == expected) then
         UIManager:close(status_modal)
         status_modal = nil
     end
