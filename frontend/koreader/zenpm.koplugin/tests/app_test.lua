@@ -3839,6 +3839,7 @@ do
         }, { __index = App })
         local batch = { operations = { {}, {}, {} }, index = 1 }
         local op = { name = "Reader", action = "install", operation_id = "op-8" }
+        app.active_batch = batch
         App.set_package_progress(app, op, batch)
         assert(App.package_progress_view(app).title == "Queue 1/3: Installing Reader")
         local buttons = App.queue_cancel_buttons(app, op, batch)
@@ -3872,6 +3873,7 @@ do
         -- files finishes first.
         batch = { operations = { {}, {} }, index = 2 }
         op = { name = "Reader", action = "install", operation_id = "op-9" }
+        app.active_batch = batch
         App.set_package_progress(app, op, batch)
         buttons = App.queue_cancel_buttons(app, op, batch)
         assert(#buttons == 1 and buttons[1].text == "Cancel")
@@ -3883,6 +3885,7 @@ do
         assert(App.package_progress_view(app).detail == "Finishing before it stops...")
         -- The plugin swap cannot be cancelled.
         op = { name = "ZenPM", action = "update", operation_id = "op-z" }
+        app.active_batch = batch
         App.set_package_progress(app, op, batch)
         app.state.package_progress.no_cancel = true
         assert(not App.package_progress_view(app).cancellable)
@@ -3891,11 +3894,46 @@ do
         -- Without an operation id (an older backend) nothing is sent.
         batch = { operations = { {}, {} }, index = 1 }
         op = { name = "Reader", action = "install" }
+        app.active_batch = batch
         App.set_package_progress(app, op, batch)
         App.cancel_queue_operation(app, op, batch, true)
         assert(#cancel_requests == 2 and batch.stop_requested)
         assert(App.package_progress_view(app).detail == "Finishing this, then stopping the queue...")
         assert(App.queue_cancel_buttons(app, {}, nil) == nil)
+
+        -- A stale choice can only stop the whole queue, using the live ID.
+        batch = { operations = { {}, {}, {} }, index = 1 }
+        app.active_batch = batch
+        op = { name = "Old", action = "install", operation_id = "op-old" }
+        app:set_package_progress(op, batch)
+        buttons = app:queue_cancel_buttons(op, batch)
+        batch.index = 2
+        local current = { name = "Next", action = "install", operation_id = "op-next" }
+        app:set_package_progress(current, batch)
+        buttons[1].callback()
+        assert(not op.cancel_requested and not current.cancel_requested and #cancel_requests == 2)
+        buttons[2].callback()
+        assert(current.cancel_requested and batch.stop_requested and cancel_requests[3] == "op-next")
+        local previous = batch
+        batch = { operations = { {}, {} }, index = 1 }
+        app.active_batch = batch
+        previous.stop_requested = false
+        buttons[2].callback()
+        assert(not previous.stop_requested and not batch.stop_requested and #cancel_requests == 3)
+
+        local attempts = 0
+        app.client.cancel_package_operation = function()
+            attempts = attempts + 1
+            if attempts == 1 then return false, "timeout" end
+            return false, "unsupported", 404
+        end
+        op = { name = "Reader", action = "install", operation_id = "op-retry" }
+        app:set_package_progress(op, batch)
+        app:queue_cancel_buttons(op, batch)[2].callback()
+        assert(not op.cancel_requested and modal_message:find("timeout", 1, true))
+        assert(batch.stop_requested and app:package_progress_view().cancellable)
+        app:cancel_package_progress()
+        assert(attempts == 2 and op.cancel_requested and not app:package_progress_view().cancellable)
 
         -- Queued actions run with the batch: their progress shows in the
         -- banner, which can cancel them.
@@ -4087,6 +4125,28 @@ do
         -- The same action again replaces the waiting one.
         assert(app:queue_package_action({ id = "b", name = "B", platforms = { "koreader" } }, "uninstall"))
         assert(#batch.operations == 3 and batch.operations[2].action == "uninstall" and #app.state.queue == 3)
+        -- Build selection leaves the old action in both lists until it succeeds.
+        local old = batch.operations[2]
+        local function replace()
+            app:queue_package_action({ id = "b", name = "B" }, "install")
+            assert(app.state.queue[3] == old and batch.operations[2] == old)
+        end
+        app.client.get_package_assets = function() return false, "offline" end
+        replace()
+        app.client.get_package_assets = function()
+            return true, { needs_choice = true, candidates = { { asset = "build.zip" } } }
+        end
+        replace()
+        modal_options.cancel_callback()
+        assert(app.state.queue[3] == old and batch.operations[2] == old)
+        replace()
+        batch.index = 2
+        modal_rows[1].callback()
+        assert(app.state.queue[3] == old and batch.operations[2] == old)
+        batch.index = 1
+        replace()
+        modal_rows[1].callback()
+        assert(app.state.queue[3] == batch.operations[2] and batch.operations[2].asset == "build.zip")
         -- The action in progress cannot be queued again.
         assert(not app:queue_package_action({ id = "a", name = "A" }, "install"))
         assert(modal_message == "A is already in progress.")
@@ -4148,13 +4208,29 @@ do
             backend_ready = true,
             restore_koreader_exit = function() end,
         }, { __index = App })
-        App.close(app)
+        local menu = { exitOrRestart = function() end }
+        local original_exit = menu.exitOrRestart
+        app.plugin = { ui = { menu = menu } }
+        app:intercept_koreader_exit()
+        assert(App.close(app))
+        assert(menu.exitOrRestart ~= original_exit)
         assert(stops == 0 and app.backend_ready and app.stop_backend_when_idle)
+        app.release_when_idle = function() error("reopened app was released") end
+        app.view = {}
+        app.navigate = function() end
+        app.refresh_catalog_on_open = function() end
+        app.schedule_plugin_scan_after_open = function() end
+        app.backend_health_check_scheduled = true
+        app:show()
+        assert(not app.release_when_idle and not app.stop_backend_when_idle)
+        app.view = nil
+        assert(app:close())
         App.stop_backend_if_idle(app)
         assert(stops == 0, "not while the queue runs")
         app.state.queue_running = false
         App.stop_backend_if_idle(app)
         assert(stops == 1 and not app.backend_ready and not app.stop_backend_when_idle)
+        assert(menu.exitOrRestart == original_exit)
     end)()
 end
 
@@ -4185,6 +4261,19 @@ do
         waiting = nil
         retry()
         assert(started == 1 and waiting == nil, "the update goes ahead once the book is closed")
+
+        local batch = { operations = { { name = "ZenPM", self_update = true } }, index = 1 }
+        app.active_batch = batch
+        app.apply_update = function() started = started + 1 end
+        ReaderUI.instance = {}
+        app:run_next_queue_operation(batch)
+        assert(waiting and started == 1 and app.state.package_progress.op.waiting_for_book)
+        ReaderUI.instance = nil
+        waiting()
+        assert(started == 2)
+        ReaderUI.instance, app.view = {}, {}
+        app:run_next_queue_operation(batch)
+        assert(started == 3, "a visible update can close the book immediately")
         UIManager.scheduleIn = original_schedule
         ReaderUI.instance = original_instance
     end)()
@@ -4340,6 +4429,8 @@ do
         assert(#exits == 0 and closes == 0 and confirmed and confirmed[2] == "Exit")
         confirmed[3]()
         assert(closes == 1 and #exits == 1 and exits[1][1] == menu and exits[1][2] == "restart")
+        assert(not app.exit_hook)
+        App.intercept_koreader_exit(app)
         app.state.queue_running = false
         confirmed = nil
         menu:exitOrRestart()
@@ -4356,6 +4447,32 @@ do
         modal_message = nil
         App.start_update(app)
         assert(modal_message == "Wait for the current action to finish.")
+    end)()
+end
+
+-- A deferred font removal hands off to the next session. The rest of
+-- this batch can run and release the pending restart.
+do
+    (function()
+        zenos.config.library_font.font_face = "/tmp/fonts/example/Custom.ttf"
+        local font = { id = "font-example", category = "fonts" }
+        local first = { id = font.id, pkg = font, action = "uninstall" }
+        local second = { name = "ZenPM", self_update = true }
+        local batch = { operations = { first, second }, index = 1, succeeded = {}, failed = {}, settings_cleanup = {} }
+        local app = setmetatable({
+            state = { queue_running = true, queue = { first, second } },
+            active_batch = batch,
+            refresh_queue_package_state = function() end,
+            apply_update = function(self, complete)
+                assert(self.restart_after_queue and self.state.queue[1] == second)
+                complete(true)
+            end,
+        }, { __index = App })
+        status_message = nil
+        app:run_next_queue_operation(batch)
+        assert(settings.pending_font_uninstalls[1].id == font.id)
+        assert(not app.state.queue_running and not app.active_batch and #app.state.queue == 0)
+        assert(status_message == "Restarting..." and not app.restart_after_queue)
     end)()
 end
 

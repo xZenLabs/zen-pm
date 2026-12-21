@@ -1141,7 +1141,7 @@ components:
           type: string
         action:
           type: string
-          enum: [install, reinstall, uninstall]
+          enum: [install, reinstall, uninstall, update, check]
         status:
           type: string
           enum: [running, succeeded, failed, cancelled]

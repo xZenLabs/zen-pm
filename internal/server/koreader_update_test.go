@@ -80,3 +80,49 @@ func TestKOReaderUpdateProgress(t *testing.T) {
 		})
 	}
 }
+
+func TestPruneKOReaderUpdates(t *testing.T) {
+	s := New(nil, nil, nil, 0)
+	s.KOReaderUpdateDir = t.TempDir()
+	now := time.Now()
+	old := now.Add(-2 * updateRetention)
+	archive := func(name string, modified time.Time) string {
+		path := filepath.Join(s.KOReaderUpdateDir, name)
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	orphan := archive("zenpm-update-123.zip", old)
+	recent := archive("zenpm-update-456.zip", now)
+	unrelated := archive("plugin.zip", old)
+	live := archive("zenpm-update-789.zip", old)
+	id, _ := s.startPackageOperation("zenpm-koreader", "update")
+	s.finishPackageOperation(id, nil)
+	op := s.packageOps[id]
+	op.Update = &koreaderUpdate{Archive: filepath.Base(live), expires: now.Add(time.Hour)}
+	s.packageOps[id] = op
+	s.pruneKOReaderUpdates(now)
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatal("orphaned archive survived cleanup")
+	}
+	if _, ok := s.packageOps[id]; !ok {
+		t.Fatal("unexpired result was discarded")
+	}
+	s.pruneKOReaderUpdates(now.Add(time.Hour))
+	if _, ok := s.packageOps[id]; ok {
+		t.Fatal("staged result never expired")
+	}
+	for _, path := range []string{recent, unrelated, live} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.pruneKOReaderUpdates(now.Add(2 * time.Hour))
+	if _, err := os.Stat(live); !os.IsNotExist(err) {
+		t.Fatal("expired archive survived cleanup")
+	}
+}

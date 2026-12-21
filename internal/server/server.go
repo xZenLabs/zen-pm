@@ -257,6 +257,7 @@ func (s *Server) listenAndServe(addr string, bind func() (net.Listener, error)) 
 	// Bind before starting work so a duplicate daemon cannot refresh the same DB.
 	// Disk scanning must also stay off the path to the first health response.
 	s.runBackground(func() {
+		s.pruneKOReaderUpdates(time.Now())
 		catalog, needsRefresh := s.initialCatalogState()
 		if needsRefresh {
 			s.startCatalogRefresh()
@@ -490,7 +491,8 @@ func (s *Server) periodicRefresh() {
 		select {
 		case <-s.done:
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			s.pruneKOReaderUpdates(now)
 			if s.repos.CatalogAge() >= catalogMaxAge {
 				s.startCatalogRefresh()
 			}

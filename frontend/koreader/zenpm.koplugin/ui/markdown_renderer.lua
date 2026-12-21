@@ -523,10 +523,12 @@ function Renderer.render(view, bb, blocks, base_url, image_base_url, x, y, width
                 if text_h < entry.line_height then
                     goto next_entry
                 end
-                entry.opts.links = entry.links
-                entry.opts.link_view = view
-                entry.opts.link_callback = function(url) view.app:open_external_link(url) end
-                P.scrollable_paragraph(bb, entry.text, x, visible_y, width, text_h, entry.role, visible_y - entry_y, entry.opts)
+                local opts = {}
+                for key, value in pairs(entry.opts) do opts[key] = value end
+                opts.links = entry.links
+                opts.link_view = view
+                opts.link_callback = function(url) view.app:open_external_link(url) end
+                P.scrollable_paragraph(bb, entry.text, x, visible_y, width, text_h, entry.role, visible_y - entry_y, opts)
             end
         end
         ::next_entry::

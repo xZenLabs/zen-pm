@@ -1519,3 +1519,58 @@ func TestCacheUninstallScriptKeepsDistinctIDsAndReplacesLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestCancelLocalAssetCopy(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "asset")
+	const size = 1 << 20
+	if err := os.WriteFile(src, make([]byte, size), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := os.CreateTemp(dir, "copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx = WithDownloadProgress(ctx, func(done, total int64) {
+		if done > 0 && total == size {
+			cancel()
+		}
+	})
+	if err := FetchToFileContext(ctx, "file://"+src, dst); err != context.Canceled {
+		t.Fatalf("cancelled copy returned %v", err)
+	}
+	if info, err := dst.Stat(); err != nil || info.Size() <= 0 || info.Size() >= size {
+		t.Fatalf("expected partial copy, got %v, %v", info, err)
+	}
+}
+
+func TestCancelPreApplyRequests(t *testing.T) {
+	m := New(&state.State{CacheDir: t.TempDir(), TmpDir: t.TempDir()})
+	for _, name := range []string{"script", "legacy image"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cancel()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+					t.Error("request still running after cancellation")
+				}
+			}))
+			defer srv.Close()
+			var err error
+			if name == "script" {
+				_, err = m.FetchScript(ctx, srv.URL+"/install.sh")
+			} else {
+				_, err = m.readerBackdropImageURL(ctx, srv.URL+"/api/images/abc/download")
+			}
+			if err != context.Canceled {
+				t.Fatalf("request returned %v", err)
+			}
+		})
+	}
+}

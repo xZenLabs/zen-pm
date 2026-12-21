@@ -20,10 +20,11 @@ import (
 
 // Manager drives package install/uninstall/update operations.
 type Manager struct {
-	st          *state.State
-	repos       *repo.Manager
-	plat        string
-	operationMu sync.Mutex
+	st            *state.State
+	repos         *repo.Manager
+	plat          string
+	operationMu   chan struct{}
+	operationOnce sync.Once
 }
 
 func New(st *state.State, repos *repo.Manager, plat string) *Manager {
@@ -46,10 +47,20 @@ func (m *Manager) CheckInstall(id string) error {
 	return err
 }
 
-func (m *Manager) lockOperation() error {
-	m.operationMu.Lock()
+func (m *Manager) lockOperation(ctx context.Context) error {
+	// A single slot serializes mutations while allowing waiters to cancel.
+	m.operationOnce.Do(func() { m.operationMu = make(chan struct{}, 1) })
+	select {
+	case m.operationMu <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-m.operationMu
+		return err
+	}
 	if err := m.st.LockAcquire("operation"); err != nil {
-		m.operationMu.Unlock()
+		<-m.operationMu
 		return err
 	}
 	return nil
@@ -57,7 +68,7 @@ func (m *Manager) lockOperation() error {
 
 func (m *Manager) unlockOperation() {
 	m.st.LockRelease("operation")
-	m.operationMu.Unlock()
+	<-m.operationMu
 }
 
 // InstallAsset installs id, forcing assetOverride as the release asset when non-empty.
@@ -121,12 +132,20 @@ func (m *Manager) ReinstallGitHubReleaseContext(ctx context.Context, id, assetOv
 // UninstallContext is Uninstall unless ctx is cancelled before it starts:
 // an uninstall, once started, always runs to the end.
 func (m *Manager) UninstallContext(ctx context.Context, id, asset string) error {
-	return critical(ctx, func() error { return m.Uninstall(id, asset) })
+	if err := m.lockOperation(ctx); err != nil {
+		return err
+	}
+	defer m.unlockOperation()
+	return critical(ctx, func() error { return m.uninstallLocked(id, asset) })
 }
 
 func (m *Manager) reinstall(ctx context.Context, id, assetOverride, tag string, directGitHub bool) error {
+	if err := m.lockOperation(ctx); err != nil {
+		return err
+	}
+	defer m.unlockOperation()
 	if IsIconPackPackage(m.findCatalogEntry(id)) {
-		return m.installAssetRelease(ctx, id, assetOverride, tag, false, directGitHub)
+		return m.installAssetReleaseLocked(ctx, id, assetOverride, tag, false, directGitHub)
 	}
 	uninstallAsset := ""
 	if m.isPatchFileInstalled(id, assetOverride) {
@@ -135,25 +154,29 @@ func (m *Manager) reinstall(ctx context.Context, id, assetOverride, tag string, 
 	// Stopping between the uninstall and the install would leave the package
 	// removed, so the two run as one critical section.
 	return critical(ctx, func() error {
-		if err := m.Uninstall(id, uninstallAsset); err != nil {
+		if err := m.uninstallLocked(id, uninstallAsset); err != nil {
 			return fmt.Errorf("uninstall %s: %w", id, err)
 		}
-		return m.installAssetRelease(progressOnly(ctx), id, assetOverride, tag, false, directGitHub)
+		return m.installAssetReleaseLocked(progressOnly(ctx), id, assetOverride, tag, false, directGitHub)
 	})
 }
 
-func (m *Manager) installAssetRelease(ctx context.Context, id, assetOverride, releaseTag string, markTargetNew, directGitHub bool) (retErr error) {
+func (m *Manager) installAssetRelease(ctx context.Context, id, assetOverride, releaseTag string, markTargetNew, directGitHub bool) error {
+	if err := m.lockOperation(ctx); err != nil {
+		return err
+	}
+	defer m.unlockOperation()
+	return m.installAssetReleaseLocked(ctx, id, assetOverride, releaseTag, markTargetNew, directGitHub)
+}
+
+func (m *Manager) installAssetReleaseLocked(ctx context.Context, id, assetOverride, releaseTag string, markTargetNew, directGitHub bool) (retErr error) {
 	catalog, plan, installedSet, launcherPendingSet, err := m.installPlan(id)
 	if err != nil {
 		return err
 	}
 
-	if err := m.lockOperation(); err != nil {
-		return err
-	}
 	log.Infof("Package operation started: install %s", id)
 	defer func() {
-		m.unlockOperation()
 		if retErr != nil {
 			log.Errorf("Package operation failed: install %s: %v", id, retErr)
 			return
@@ -218,14 +241,17 @@ func (m *Manager) installAssetRelease(ctx context.Context, id, assetOverride, re
 		scriptPath := ""
 		if genericInstaller != "" {
 			fetched, err = m.fetchGenericKOReaderAsset(withDownloadProgress(ctx, pkgID), entry, override, selectedReleaseTag, directGitHub && pkgID == id)
-			if err != nil {
-				return fmt.Errorf("install %s: %w", pkgID, err)
-			}
 		} else {
-			scriptPath, err = m.repos.FetchScript(entry.InstallURL)
-			if err != nil {
+			scriptPath, err = m.repos.FetchScript(ctx, entry.InstallURL)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if genericInstaller == "" {
 				return fmt.Errorf("fetch install script for %s: %w", pkgID, err)
 			}
+			return fmt.Errorf("install %s: %w", pkgID, err)
 		}
 		reportProgress(ctx, Progress{Package: pkgID, Stage: StageInstalling})
 		err = critical(ctx, func() error {
@@ -387,7 +413,11 @@ func (m *Manager) removeConflictingKOReaderPluginRecords(id, installPath string,
 	return nil
 }
 
-func (m *Manager) Uninstall(id, asset string) (retErr error) {
+func (m *Manager) Uninstall(id, asset string) error {
+	return m.UninstallContext(context.Background(), id, asset)
+}
+
+func (m *Manager) uninstallLocked(id, asset string) (retErr error) {
 	asset = strings.TrimSpace(asset)
 	isPatch := asset != ""
 	trackedPluginPath := ""
@@ -426,12 +456,8 @@ func (m *Manager) Uninstall(id, asset string) (retErr error) {
 		entry = m.findCatalogEntry(id)
 	}
 
-	if err := m.lockOperation(); err != nil {
-		return err
-	}
 	log.Infof("Package operation started: uninstall %s", id)
 	defer func() {
-		m.unlockOperation()
 		if retErr != nil {
 			log.Errorf("Package operation failed: uninstall %s: %v", id, retErr)
 			return
@@ -452,7 +478,7 @@ func (m *Manager) Uninstall(id, asset string) (retErr error) {
 		log.Infof("Package %s removed with native KOReader installer", id)
 	} else if entry != nil && entry.UninstallURL != "" {
 		log.Infof("Package %s uninstall metadata: repo=%s version=%s uninstall_url=%s", id, entry.Repo, displayVersion(entry.Version), entry.UninstallURL)
-		scriptPath, err := m.repos.FetchScript(entry.UninstallURL)
+		scriptPath, err := m.repos.FetchScript(context.Background(), entry.UninstallURL)
 		if err != nil {
 			log.Warnf("Fetch uninstall script failed for %s, trying cached script: %v", id, err)
 			scriptPath = m.st.CachedUninstallScriptPath(id)

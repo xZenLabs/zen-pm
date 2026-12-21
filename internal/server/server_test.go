@@ -2232,10 +2232,14 @@ func TestPackageActionReportsDownloadProgress(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("PK"))
 		w.(http.Flusher).Flush()
-		started <- struct{}{}
+		select {
+		case started <- struct{}{}:
+		case <-r.Context().Done():
+		}
 		<-r.Context().Done()
 	}))
 	defer upstream.Close()
+	defer upstream.CloseClientConnections()
 	if err := st.WriteCatalog([]state.CatalogEntry{{
 		ID:        "plugin",
 		Name:      "Plugin",

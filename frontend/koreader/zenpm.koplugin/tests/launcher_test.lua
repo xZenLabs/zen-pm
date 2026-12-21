@@ -43,3 +43,11 @@ assert(closed == 0 and Launcher.app == app)
 app.moving_to_file_manager = nil
 assert(Launcher.quit())
 assert(closed == 1 and Launcher.app == nil)
+
+local owner = Launcher.get_app({})
+owner.close = function() return true end
+owner:quit()
+assert(Launcher.get_app({}) == owner)
+assert(Launcher.quit() and Launcher.app == owner)
+owner.release_when_idle()
+assert(Launcher.app == nil)

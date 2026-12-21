@@ -201,3 +201,40 @@ func TestCriticalRunsToEndOnceStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCancelWhileWaitingForOperationLock(t *testing.T) {
+	m := newCancelTestPlugin(t).manager
+	if err := m.Install("plugin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.lockOperation(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer m.unlockOperation()
+	for name, action := range map[string]func(context.Context) error{
+		"install":   func(ctx context.Context) error { return m.InstallAssetContext(ctx, "plugin", "") },
+		"uninstall": func(ctx context.Context) error { return m.UninstallContext(ctx, "plugin", "") },
+		"reinstall": func(ctx context.Context) error { return m.ReinstallContext(ctx, "plugin", "", "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			var applied atomic.Bool
+			ctx = WithCriticalHook(ctx, func(entering bool) {
+				if entering {
+					applied.Store(true)
+				}
+			})
+			done := make(chan error, 1)
+			go func() { done <- action(ctx) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) || applied.Load() {
+					t.Fatalf("waiting operation returned %v, applied = %t", err, applied.Load())
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("cancelled operation still waiting for lock")
+			}
+		})
+	}
+}

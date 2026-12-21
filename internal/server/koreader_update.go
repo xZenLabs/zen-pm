@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/pkg"
 	"github.com/xZenLabs/zen-pm/internal/releases"
@@ -18,6 +19,40 @@ type koreaderUpdate struct {
 	Version string `json:"version"`
 	Archive string `json:"archive,omitempty"`
 	Digest  string `json:"digest,omitempty"`
+	expires time.Time
+}
+
+const updateRetention = 24 * time.Hour
+
+// Expire staged results before removing their files. Leave a grace period
+// for a reader that just polled, and age out orphaned files after restarts.
+func (s *Server) pruneKOReaderUpdates(now time.Time) {
+	if s.KOReaderUpdateDir == "" {
+		return
+	}
+	keep := make(map[string]bool)
+	s.mu.Lock()
+	for id, op := range s.packageOps {
+		if op.Update == nil || op.Update.Archive == "" {
+			continue
+		}
+		keep[op.Update.Archive] = true
+		if op.Status != "running" && !now.Before(op.Update.expires) {
+			delete(s.packageOps, id)
+		}
+	}
+	s.mu.Unlock()
+
+	files, _ := os.ReadDir(s.KOReaderUpdateDir)
+	for _, file := range files {
+		name := file.Name()
+		if keep[name] || !strings.HasPrefix(name, "zenpm-update-") || !strings.HasSuffix(name, ".zip") {
+			continue
+		}
+		if info, err := file.Info(); err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) >= updateRetention {
+			_ = os.Remove(filepath.Join(s.KOReaderUpdateDir, name))
+		}
+	}
 }
 
 func (s *Server) handleKOReaderUpdate(w http.ResponseWriter, r *http.Request) {
@@ -40,8 +75,8 @@ func (s *Server) handleKOReaderUpdate(w http.ResponseWriter, r *http.Request) {
 	id, ctx := s.startPackageOperation("zenpm-koreader", action)
 	s.runBackground(func() {
 		tag := query.Get("release")
-		release, asset, err := releases.ZenPMRelease(target, tag, query.Get("beta") == "1")
-		if err == nil {
+		release, asset, err := releases.ZenPMRelease(ctx, target, tag, query.Get("beta") == "1")
+		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
 		var update *koreaderUpdate
@@ -94,5 +129,10 @@ func (s *Server) stageKOReaderUpdate(ctx context.Context, id, tag string, asset 
 		os.Remove(file.Name())
 		return nil, err
 	}
-	return &koreaderUpdate{Version: strings.TrimPrefix(tag, "v"), Archive: filepath.Base(file.Name()), Digest: asset.Digest}, nil
+	return &koreaderUpdate{
+		Version: strings.TrimPrefix(tag, "v"),
+		Archive: filepath.Base(file.Name()),
+		Digest:  asset.Digest,
+		expires: time.Now().Add(updateRetention),
+	}, nil
 }

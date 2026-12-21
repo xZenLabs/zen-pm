@@ -1,11 +1,13 @@
 package releases
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestZenPMRelease(t *testing.T) {
@@ -45,9 +47,43 @@ func TestZenPMRelease(t *testing.T) {
 		{"android", "", true, "v3.0.0-beta1"},
 		{"ereader", "", true, ""},
 	} {
-		release, asset, err := ZenPMRelease(tt.target, tt.tag, tt.beta)
+		release, asset, err := ZenPMRelease(context.Background(), tt.target, tt.tag, tt.beta)
 		if (err != nil) != (tt.want == "") || release.TagName != tt.want || (err == nil && asset.Digest != digest) {
 			t.Errorf("%+v: got %q, %v", tt, release.TagName, err)
 		}
+	}
+}
+
+func TestCancelReleaseLookups(t *testing.T) {
+	t.Setenv("ZENPM_GITHUB_TOKEN_FILE", "")
+	for _, name := range []string{"zenpm", "github", "versions"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cancel()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+					t.Error("request still running after cancellation")
+				}
+			}))
+			defer srv.Close()
+			old := githubAPIBaseURL
+			githubAPIBaseURL = srv.URL
+			defer func() { githubAPIBaseURL = old }()
+			var err error
+			switch name {
+			case "zenpm":
+				_, _, err = ZenPMRelease(ctx, "linux", "", false)
+			case "github":
+				_, _, err = ResolveGitHubReleaseAssetContext(ctx, "https://github.com/owner/repo", "", ".zip")
+			case "versions":
+				_, _, err = ResolveVersionsAssetContext(ctx, srv.URL, "", ".zip")
+			}
+			if err != context.Canceled {
+				t.Fatalf("lookup returned %v", err)
+			}
+		})
 	}
 }

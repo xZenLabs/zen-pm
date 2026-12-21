@@ -3,6 +3,7 @@ package pkg
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -859,7 +860,7 @@ func TestResolveInstallAssetRequiresVersionsMetadataForRequestedRelease(t *testi
 		}]`,
 	}
 
-	_, _, err := (&Manager{}).resolveInstallAssetURL(entry, "plugin.koplugin.zip", "v1.4.3", false)
+	_, _, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "plugin.koplugin.zip", "v1.4.3", false)
 	if err == nil || !strings.Contains(err.Error(), "has no versions metadata") {
 		t.Fatalf("download error = %v, want missing versions metadata error", err)
 	}
@@ -870,7 +871,7 @@ func TestResolveInstallAssetDirectRequiresGitHubSource(t *testing.T) {
 		ID: "plugin", Source: "https://example.com/owner/plugin", SourceAsset: "plugin.koplugin.zip",
 		Platforms: []string{"koreader"},
 	}
-	if _, _, err := (&Manager{}).resolveInstallAssetURL(entry, "", "v2.0.0", true); err == nil || !strings.Contains(err.Error(), "GitHub repository") {
+	if _, _, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "", "v2.0.0", true); err == nil || !strings.Contains(err.Error(), "GitHub repository") {
 		t.Fatalf("direct GitHub error = %v", err)
 	}
 }
@@ -885,7 +886,7 @@ func TestResolveInstallAssetDirectUsesCatalogForImages(t *testing.T) {
 		Source: "https://github.com/example/wallpapers",
 		Assets: `[{"arch":"any","asset":"clouds.jpg","url":"` + srv.URL + `/clouds.jpg"}]`,
 	}
-	name, assetURL, err := (&Manager{}).resolveInstallAssetURL(entry, "clouds.jpg", "v2.0.0", true)
+	name, assetURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "clouds.jpg", "v2.0.0", true)
 	if err != nil || name != "clouds.jpg" || assetURL != srv.URL+"/clouds.jpg" {
 		t.Fatalf("resolve image = %q, %q, %v", name, assetURL, err)
 	}
@@ -915,7 +916,7 @@ func TestResolveInstallAssetUsesVersionsURL(t *testing.T) {
 		VersionsURL: versionsServer.URL,
 	}
 
-	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(entry, "rakuyomi-kindlehf-v1.39.4.zip", "v1.40.0-pre", false)
+	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "rakuyomi-kindlehf-v1.39.4.zip", "v1.40.0-pre", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +947,7 @@ func TestResolveInstallAssetUsesVersionsAssetForRequestedSourceRelease(t *testin
 		VersionsURL: versionsServer.URL,
 	}
 
-	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(entry, "source-code.zip", "v0.2.3", false)
+	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "source-code.zip", "v0.2.3", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -968,7 +969,7 @@ func TestResolveInstallAssetUsesSourceURLWithoutSourceReleases(t *testing.T) {
 		SourceURL:  assetServer.URL,
 	}
 
-	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(entry, "", "", false)
+	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,7 +986,7 @@ func TestResolveInstallAssetRequiresExplicitFontURL(t *testing.T) {
 		Assets:   `[{"asset":"font-cartisse.zip"}]`,
 	}
 
-	_, _, err := (&Manager{}).resolveInstallAssetURL(entry, "font-cartisse.zip", "v4.1", false)
+	_, _, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "font-cartisse.zip", "v4.1", false)
 	if err == nil || !strings.Contains(err.Error(), "requires an explicit asset URL") {
 		t.Fatalf("download error = %v, want explicit asset URL error", err)
 	}

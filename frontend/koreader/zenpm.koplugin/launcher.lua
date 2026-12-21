@@ -23,8 +23,14 @@ function Launcher.get_app(plugin)
         local App = app_module()
         Launcher.app = App:new(plugin)
         Launcher.app.quit = function(app)
-            app:close()
-            Launcher.app = nil
+            local function release()
+                if Launcher.app == app then Launcher.app = nil end
+            end
+            if app:close() then
+                app.release_when_idle = release
+            else
+                release()
+            end
         end
     elseif plugin then
         Launcher.app.plugin = plugin
@@ -48,8 +54,7 @@ function Launcher.quit()
     -- An app closing its book for an update outlives that ReaderUI; see
     -- App:close_book_before_update.
     if app and not app.moving_to_file_manager then
-        app:close()
-        Launcher.app = nil
+        app:quit()
     end
     return true
 end

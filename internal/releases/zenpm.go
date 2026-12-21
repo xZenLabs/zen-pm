@@ -1,6 +1,7 @@
 package releases
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"sort"
@@ -10,8 +11,8 @@ import (
 
 // ZenPMRelease follows the plugin's update check: newest publication for
 // this platform, preferring a stable build of the same version over a beta.
-func ZenPMRelease(target, tag string, beta bool) (Release, ReleaseAsset, error) {
-	items, err := fetchGitHubReleases(fmt.Sprintf("/repos/xZenLabs/zen-pm/releases?per_page=100&cache_bust=%d", time.Now().Unix()))
+func ZenPMRelease(ctx context.Context, target, tag string, beta bool) (Release, ReleaseAsset, error) {
+	items, err := fetchGitHubReleases(ctx, fmt.Sprintf("/repos/xZenLabs/zen-pm/releases?per_page=100&cache_bust=%d", time.Now().Unix()))
 	if err != nil {
 		return Release{}, ReleaseAsset{}, err
 	}

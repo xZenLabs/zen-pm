@@ -1,6 +1,7 @@
 package releases
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -101,7 +102,7 @@ func TestGitHubRequestAnonymousTransportFailure(t *testing.T) {
 	githubAPIBaseURL = srv.URL
 	t.Cleanup(func() { githubAPIBaseURL = oldBase })
 
-	_, retry, err := githubRequestOnce("/releases", "application/json")
+	_, retry, err := githubRequestOnce(context.Background(), "/releases", "application/json")
 	if !retry || !errors.Is(err, io.EOF) {
 		t.Fatalf("retry = %v, error = %v; want retryable wrapped EOF", retry, err)
 	}

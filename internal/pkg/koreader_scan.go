@@ -1,6 +1,7 @@
 package pkg
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -56,7 +57,7 @@ var koreaderMetaVersion = regexp.MustCompile(`\bversion\s*=\s*["']([^"']+)["']`)
 // Always reconcile disk contents, including installs made outside ZenPM.
 func (m *Manager) ScanKOReaderPlugins(pluginDirs []string) (KOReaderPluginScanResult, error) {
 	var result KOReaderPluginScanResult
-	if err := m.lockOperation(); err != nil {
+	if err := m.lockOperation(context.Background()); err != nil {
 		return result, err
 	}
 	defer m.unlockOperation()

@@ -1184,8 +1184,24 @@ func FetchToFileContext(ctx context.Context, rawURL string, file *os.File) error
 				counter.setTotal(info.Size())
 			}
 		}
-		_, err = io.Copy(dst, source)
-		return err
+		buf := make([]byte, 32*1024)
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n, readErr := source.Read(buf)
+			if n > 0 {
+				if _, err := dst.Write(buf[:n]); err != nil {
+					return err
+				}
+			}
+			if readErr == io.EOF {
+				return ctx.Err()
+			}
+			if readErr != nil {
+				return readErr
+			}
+		}
 	}
 	client, err := fetchClient(rawURL, packageFetchTimeout)
 	if err != nil {
@@ -1230,6 +1246,13 @@ func fetchBytes(url string) ([]byte, error) {
 }
 
 func fetchBytesWithTimeout(rawURL string, timeout time.Duration, query ...string) ([]byte, error) {
+	return fetchBytesContext(context.Background(), rawURL, timeout, query...)
+}
+
+func fetchBytesContext(ctx context.Context, rawURL string, timeout time.Duration, query ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.HasPrefix(rawURL, "file://") {
 		return os.ReadFile(strings.TrimPrefix(rawURL, "file://"))
 	}
@@ -1237,7 +1260,7 @@ func fetchBytesWithTimeout(rawURL string, timeout time.Duration, query ...string
 	if err != nil {
 		return nil, err
 	}
-	return fetchHTTPBytes(rawURL, client, packageFetchAttempts, query...)
+	return fetchHTTPBytesContext(ctx, rawURL, client, packageFetchAttempts, query...)
 }
 
 // Keep a separate connection pool for public requests. A proxy would resolve
@@ -1345,30 +1368,32 @@ func publicRepoIP(ip net.IP) bool {
 }
 
 func fetchHTTPBytes(url string, client *http.Client, attempts int, query ...string) ([]byte, error) {
+	return fetchHTTPBytesContext(context.Background(), url, client, attempts, query...)
+}
+
+func fetchHTTPBytesContext(ctx context.Context, url string, client *http.Client, attempts int, query ...string) ([]byte, error) {
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		data, retry, err := fetchHTTPBytesOnce(url, client, query...)
+		var data bytes.Buffer
+		retry, err := fetchHTTPOnceContext(ctx, url, client, &data, query...)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
-			return data, nil
+			return data.Bytes(), nil
 		}
 		lastErr = addDNSHint(addTLSClockHint(err, time.Now()))
 		if !retry || attempt == attempts {
 			return nil, lastErr
 		}
 		log.Warnf("Package fetch attempt %d/%d failed; retrying: %v", attempt, attempts, lastErr)
-		time.Sleep(max(time.Duration(attempt)*packageFetchRetryDelay, retryAfter(lastErr)))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(max(time.Duration(attempt)*packageFetchRetryDelay, retryAfter(lastErr))):
+		}
 	}
 	return nil, lastErr
-}
-
-func fetchHTTPBytesOnce(url string, client *http.Client, query ...string) ([]byte, bool, error) {
-	var data bytes.Buffer
-	retry, err := fetchHTTPOnce(url, client, &data, query...)
-	return data.Bytes(), retry, err
-}
-
-func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...string) (bool, error) {
-	return fetchHTTPOnceContext(context.Background(), url, client, dst, query...)
 }
 
 func fetchHTTPOnceContext(ctx context.Context, url string, client *http.Client, dst io.Writer, query ...string) (bool, error) {

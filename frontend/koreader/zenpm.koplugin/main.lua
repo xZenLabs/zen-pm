@@ -79,6 +79,10 @@ function ZenPM:init()
     stop_backend_on_koreader_exit()
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
+    -- A background queue outlives the reader or file manager that started it.
+    if Launcher.app and Launcher.app.release_when_idle then
+        Launcher.get_app(self):intercept_koreader_exit()
+    end
     local daemon = Daemon:new()
     daemon:log_cli("plugin loaded; ensuring CLI wrapper")
     local ok, result, err = pcall(daemon.ensure_backend_files, daemon)

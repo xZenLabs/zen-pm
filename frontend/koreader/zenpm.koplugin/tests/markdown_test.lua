@@ -345,6 +345,21 @@ do
     assert(metrics_calls == 2 + 3 + 4, "font change must re-measure")
 end
 
+-- Reusing measurements must not keep the previous view alive.
+do
+    local blocks = { { kind = "paragraph", text = "[link](guide.md)" } }
+    local weak = setmetatable({}, { __mode = "v" })
+    local function paint()
+        local view = { app = { state = {} } }
+        weak[1] = view
+        Renderer.render(view, {}, blocks, "", "", 0, 0, 300, 100, 0)
+    end
+    paint()
+    collectgarbage()
+    assert(weak[1] == nil)
+    paint()
+end
+
 -- An image that finishes downloading between paints of the same blocks is painted.
 do
     local image_file

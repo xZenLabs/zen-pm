@@ -98,7 +98,7 @@ func (a *fetchedAsset) close() {
 // fetchGenericKOReaderAsset downloads the asset a generic KOReader installer
 // needs, stopping if ctx is cancelled. The caller closes the result.
 func (m *Manager) fetchGenericKOReaderAsset(ctx context.Context, entry *repo.CatalogEntry, override, releaseTag string, directGitHub bool) (*fetchedAsset, error) {
-	assetName, assetURL, err := m.resolveInstallAssetURL(entry, override, releaseTag, directGitHub)
+	assetName, assetURL, err := m.resolveInstallAssetURL(ctx, entry, override, releaseTag, directGitHub)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ func (m *Manager) applyGenericKOReader(entry *repo.CatalogEntry, kind string, fe
 	}
 }
 
-func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, releaseTag string, directGitHub bool) (string, string, error) {
+func (m *Manager) resolveInstallAssetURL(ctx context.Context, entry *repo.CatalogEntry, override, releaseTag string, directGitHub bool) (string, string, error) {
 	assetName := m.installAssetName(entry, override)
 	assetURL := ""
 	if assetName == "" {
@@ -163,7 +163,7 @@ func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, rel
 		assetName = ".koplugin.zip"
 	}
 	if directGitHub && !isDirectKOReaderAssetPackage(entry) {
-		_, asset, err := releases.ResolveGitHubReleaseAsset(entry.Source, releaseTag, assetName)
+		_, asset, err := releases.ResolveGitHubReleaseAssetContext(ctx, entry.Source, releaseTag, assetName)
 		if err != nil {
 			return "", "", err
 		}
@@ -183,7 +183,7 @@ func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, rel
 		}
 	}
 	if assetURL == "" && usesSourcePackage(entry) && strings.TrimSpace(releaseTag) != "" && strings.TrimSpace(entry.VersionsURL) != "" {
-		items, err := releases.FetchVersions(entry.VersionsURL)
+		items, err := releases.FetchVersionsContext(ctx, entry.VersionsURL)
 		if err != nil {
 			return "", "", err
 		}
@@ -210,7 +210,7 @@ func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, rel
 		if versionsURL == "" {
 			return "", "", fmt.Errorf("package %q has no versions metadata", entry.ID)
 		}
-		_, releaseAsset, err := releases.ResolveVersionsAsset(versionsURL, releaseTag, assetName)
+		_, releaseAsset, err := releases.ResolveVersionsAssetContext(ctx, versionsURL, releaseTag, assetName)
 		if err != nil {
 			return "", "", err
 		}

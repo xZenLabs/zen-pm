@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -390,8 +391,11 @@ func fillMissingKindleScriptURLs(catalog []*CatalogEntry, repositories []state.R
 }
 
 // FetchScript downloads a script URL to a temp file and returns its path.
-func (m *Manager) FetchScript(scriptURL string) (string, error) {
-	data, err := fetchBytes(scriptURL)
+func (m *Manager) FetchScript(ctx context.Context, scriptURL string) (string, error) {
+	data, err := fetchBytesContext(ctx, scriptURL, repositoryFetchTimeout)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err != nil {
 		return "", fmt.Errorf("fetch %s: %w", scriptURL, err)
 	}
