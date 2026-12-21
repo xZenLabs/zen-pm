@@ -657,3 +657,34 @@ func writeKOReaderPlugin(t *testing.T, plugins, name, meta string) string {
 	}
 	return metaPath
 }
+
+func TestPluginVersionStaysInsidePluginDirectory(t *testing.T) {
+	plugins, outside := t.TempDir(), t.TempDir()
+	name := "zenpm.koplugin"
+	plugin := filepath.Join(plugins, name)
+	if err := os.Mkdir(plugin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range map[string]string{
+		"VERSION":         "9.9.9",
+		"_meta.lua":       `return { version = "9.9.9" }`,
+		"BUILD_INFO.json": `{"version":"9.9.9"}`,
+	} {
+		target := filepath.Join(outside, file)
+		if err := os.WriteFile(target, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(plugin, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := koreaderPluginVersion(plugins, name); err != nil || got != "0.0.0" {
+		t.Fatalf("version from linked metadata = %q, %v", got, err)
+	}
+	if err := os.Symlink(outside, filepath.Join(plugins, "linked.koplugin")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := koreaderPluginVersion(plugins, "linked.koplugin"); err == nil {
+		t.Fatalf("read version %q from outside plugin directory", got)
+	}
+}

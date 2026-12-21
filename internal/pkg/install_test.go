@@ -527,7 +527,7 @@ func TestReplaceTreeStagesBeforeRemovingExistingPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := replaceTree(filepath.Join(root, "missing-update"), destination)
+	err := replaceTree(filepath.Join(root, "missing-update"), filepath.Dir(destination), filepath.Base(destination))
 	if err == nil {
 		t.Fatal("replaceTree succeeded with a missing update tree")
 	}
@@ -542,7 +542,7 @@ func TestReplaceTreeStagesBeforeRemovingExistingPlugin(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(update, "main.lua"), []byte("return {}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceTree(update, destination); err != nil {
+	if err := replaceTree(update, filepath.Dir(destination), filepath.Base(destination)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(destination, "main.lua")); err != nil {
@@ -568,10 +568,10 @@ func TestReplaceTreeContinuesWhenStageChmodIsNotPermitted(t *testing.T) {
 	}
 
 	originalChmodInstallStage := chmodInstallStage
-	chmodInstallStage = func(string, os.FileMode) error { return syscall.EPERM }
+	chmodInstallStage = func(*os.Root, string, os.FileMode) error { return syscall.EPERM }
 	defer func() { chmodInstallStage = originalChmodInstallStage }()
 
-	if err := replaceTree(update, destination); err != nil {
+	if err := replaceTree(update, filepath.Dir(destination), filepath.Base(destination)); err != nil {
 		t.Fatalf("replaceTree failed when chmod was not permitted: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(destination, "main.lua")); err != nil {
@@ -1262,7 +1262,7 @@ func TestTransitionalManifestUpdatesExistingLegacyRootInPlace(t *testing.T) {
 	if err := New(st, repo.New(st), "host").Update("zen-ui"); err != nil {
 		t.Fatal(err)
 	}
-	if version, err := koreaderPluginVersion(legacyPath); err != nil || version != "3.0.0" {
+	if version, err := koreaderPluginVersion(filepath.Dir(legacyPath), filepath.Base(legacyPath)); err != nil || version != "3.0.0" {
 		t.Fatalf("legacy root version = %q, %v", version, err)
 	}
 	if _, err := os.Lstat(filepath.Join(plugins, "zenos.koplugin")); !os.IsNotExist(err) {
@@ -1329,7 +1329,7 @@ func TestTransitionalManifestCanonicalUpdateRefusesWithoutCanonicalAsset(t *test
 	if err := New(st, repo.New(st), "host").Update("zen-ui"); err == nil {
 		t.Fatal("canonical update unexpectedly succeeded without a canonical asset")
 	}
-	if version, err := koreaderPluginVersion(canonicalPath); err != nil || version != "2.5.4" {
+	if version, err := koreaderPluginVersion(filepath.Dir(canonicalPath), filepath.Base(canonicalPath)); err != nil || version != "2.5.4" {
 		t.Fatalf("canonical root version changed = %q, %v", version, err)
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "unchanged" {
@@ -1455,7 +1455,7 @@ func TestUpdateGenericPluginStaysOnExistingAliasRoot(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(plugins, "zenos.koplugin")); !os.IsNotExist(err) {
 		t.Fatalf("update created a side-by-side canonical root: %v", err)
 	}
-	if version, err := koreaderPluginVersion(legacyPath); err != nil || version != "3.0.0" {
+	if version, err := koreaderPluginVersion(filepath.Dir(legacyPath), filepath.Base(legacyPath)); err != nil || version != "3.0.0" {
 		t.Fatalf("legacy compatibility root version = %q, %v", version, err)
 	}
 	installed, err := st.ReadInstalled()
@@ -1518,7 +1518,7 @@ func TestReinstallGenericPluginAllowsHistoricLegacyAssetAfterCanonicalRemoval(t 
 		t.Fatalf("canonical root remains after historic downgrade: %v", err)
 	}
 	legacyPath := filepath.Join(plugins, "zen_ui.koplugin")
-	if version, err := koreaderPluginVersion(legacyPath); err != nil || version != "2.5.4" {
+	if version, err := koreaderPluginVersion(filepath.Dir(legacyPath), filepath.Base(legacyPath)); err != nil || version != "2.5.4" {
 		t.Fatalf("historic legacy root version = %q, %v", version, err)
 	}
 	installed, err := st.ReadInstalled()
@@ -2877,5 +2877,42 @@ func TestUpdateSkipsOnlyMatchingIgnoredUpdateVersion(t *testing.T) {
 	installed, err := st.ReadInstalled()
 	if err != nil || len(installed) != 1 || installed[0].Version != "1.0.0" || installed[0].UpdateIgnoredVersion != "2.0.0" {
 		t.Fatalf("installed = %#v, %v", installed, err)
+	}
+}
+
+func TestKOReaderTreeOperationsRequireSingleNames(t *testing.T) {
+	plugins, source := t.TempDir(), t.TempDir()
+	for _, name := range []string{".", "..", "../other.koplugin", "sub/other.koplugin", `sub\other.koplugin`, "/other.koplugin"} {
+		if err := replaceTree(source, plugins, name); err == nil {
+			t.Errorf("accepted install name %q", name)
+		}
+		if err := removeKOReaderPluginPath(plugins, name); err == nil {
+			t.Errorf("accepted removal name %q", name)
+		}
+	}
+}
+
+func TestKOReaderTreeReplacesLinkWithoutTouchingTarget(t *testing.T) {
+	plugins, source, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	name := "reader.koplugin"
+	for _, dir := range []string{source, outside} {
+		if err := os.Mkdir(filepath.Join(dir, "__MACOSX"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(plugins, name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTree(source, plugins, name); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(filepath.Join(plugins, name)); err != nil || !info.IsDir() {
+		t.Fatalf("replacement is not a directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(plugins, name, "__MACOSX")); !os.IsNotExist(err) {
+		t.Fatalf("installed archive metadata: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "__MACOSX")); err != nil {
+		t.Fatalf("changed link target: %v", err)
 	}
 }

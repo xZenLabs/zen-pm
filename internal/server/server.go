@@ -707,10 +707,12 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "name and url required", http.StatusBadRequest)
 			return
 		}
-		if err := repo.ValidatePublicRepoURL(body.URL); err != nil {
+		base, err := repo.ParsePublicRepoURL(body.URL)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		body.URL = base.String()
 
 		// Priority and trust are backend-determined — callers cannot set them.
 		priority := repo.UserAddedPriority
@@ -790,10 +792,12 @@ func (s *Server) handleRepoByName(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "url required", http.StatusBadRequest)
 			return
 		}
-		if err := repo.ValidatePublicRepoURL(body.URL); err != nil {
+		base, err := repo.ParsePublicRepoURL(body.URL)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		body.URL = base.String()
 		if body.Priority == 0 {
 			body.Priority = 100
 		}

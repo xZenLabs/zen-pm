@@ -127,7 +127,7 @@ func (m *Manager) ScanKOReaderPlugins(pluginDirs []string) (KOReaderPluginScanRe
 			pluginPath := filepath.Join(pluginDir, dir.Name())
 			foundPaths[filepath.Clean(pluginPath)] = true
 
-			version, err := koreaderPluginVersion(pluginPath)
+			version, err := koreaderPluginVersion(pluginDir, dir.Name())
 			if err != nil {
 				log.Warnf("Could not read version for KOReader plugin %s: %v", module, err)
 				version = "0.0.0"
@@ -458,8 +458,8 @@ func sameKOReaderPluginVersion(left, right string) bool {
 	return left != "" && left != "0.0.0" && left == right
 }
 
-func pluginVersionFile(pluginPath string) string {
-	data, err := os.ReadFile(filepath.Join(pluginPath, "VERSION"))
+func pluginVersionFile(plugin *os.Root) string {
+	data, err := plugin.ReadFile("VERSION")
 	if err != nil {
 		return ""
 	}
@@ -467,14 +467,28 @@ func pluginVersionFile(pluginPath string) string {
 	return strings.TrimSpace(first)
 }
 
-func koreaderPluginVersion(pluginPath string) (string, error) {
+func koreaderPluginVersion(directory, name string) (string, error) {
+	if !validKOReaderPluginName(name) {
+		return "", fmt.Errorf("invalid KOReader plugin name %q", name)
+	}
+	plugins, err := os.OpenRoot(directory)
+	if err != nil {
+		return "", err
+	}
+	defer plugins.Close()
+	plugin, err := plugins.OpenRoot(name)
+	if err != nil {
+		return "", err
+	}
+	defer plugin.Close()
+
 	// Match Daemon:plugin_version() even when a dev build only changed VERSION.
-	if filepath.Base(pluginPath) == "zenpm.koplugin" {
-		if version := pluginVersionFile(pluginPath); version != "" {
+	if name == "zenpm.koplugin" {
+		if version := pluginVersionFile(plugin); version != "" {
 			return version, nil
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(pluginPath, "_meta.lua")); err == nil {
+	if data, err := plugin.ReadFile("_meta.lua"); err == nil {
 		match := koreaderMetaVersion.FindSubmatch(data)
 		if len(match) >= 2 {
 			if version := strings.TrimSpace(string(match[1])); version != "" {
@@ -483,11 +497,11 @@ func koreaderPluginVersion(pluginPath string) (string, error) {
 		}
 	}
 
-	if version := pluginVersionFile(pluginPath); version != "" {
+	if version := pluginVersionFile(plugin); version != "" {
 		return version, nil
 	}
 
-	if data, err := os.ReadFile(filepath.Join(pluginPath, "BUILD_INFO.json")); err == nil {
+	if data, err := plugin.ReadFile("BUILD_INFO.json"); err == nil {
 		var info struct {
 			Version string `json:"version"`
 		}

@@ -537,11 +537,7 @@ func (m *Manager) cacheUninstallScript(entry *repo.CatalogEntry) error {
 	if err != nil {
 		return err
 	}
-	path := m.st.CachedUninstallScriptPath(entry.ID)
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0755)
+	return m.repos.CacheUninstallScript(entry.ID, data)
 }
 
 func (m *Manager) device() assets.Device {

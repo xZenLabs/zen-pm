@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/xZenLabs/zen-pm/internal/log"
@@ -43,11 +44,35 @@ func ExecuteScriptWithEnvArgsAtDir(scriptPath string, env map[string]string, arg
 		fmt.Fprintf(os.Stderr, "[DRY RUN] would execute: %s\n", scriptPath)
 		return nil
 	}
-	if err := os.Chmod(scriptPath, 0755); err != nil {
-		return fmt.Errorf("chmod %s: %w", scriptPath, err)
+	info, err := os.Lstat(scriptPath)
+	if err != nil {
+		return err
 	}
-	cmdArgs := append([]string{scriptPath}, args...)
-	cmd := exec.Command("/bin/sh", cmdArgs...)
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular script file: %s", scriptPath)
+	}
+	script, err := os.Open(scriptPath)
+	if err != nil {
+		return err
+	}
+	defer script.Close()
+	opened, err := script.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, opened) {
+		return fmt.Errorf("script changed while opening %s", scriptPath)
+	}
+
+	// Pass the checked file as descriptor 3. Neither a package ID nor a
+	// filename can supply shell options, and stdin stays separate from code.
+	scriptFD := "/dev/fd/3"
+	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+		scriptFD = "/proc/self/fd/3"
+	}
+	cmd := exec.Command("/bin/sh", "--", scriptFD)
+	cmd.ExtraFiles = []*os.File{script}
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
 	if home, ok := lookupEnv(cmd.Env, "HOME"); !ok || home == "" {
@@ -79,7 +104,7 @@ func ExecuteScriptWithEnvArgsAtDir(scriptPath string, env map[string]string, arg
 			}
 		}
 	}()
-	err := cmd.Run()
+	err = cmd.Run()
 	writer.Close()
 	<-done
 	return err

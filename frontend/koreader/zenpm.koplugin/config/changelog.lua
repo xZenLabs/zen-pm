@@ -114,7 +114,7 @@ return {
     ["1.7.5"] = {
         "Update wallpapers/screensavers api"
     },
-    ["1.7.6"] = {
+    ["1.8.0"] = {
         "Updates for ZenOS v5",
         "Installs run in the background with a progress banner showing download progress",
         "Actions started while the queue runs join the queue",

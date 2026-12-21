@@ -73,6 +73,8 @@ func TestPublicRepoURLRejectsLocalTargets(t *testing.T) {
 		"http://127.0.0.1", "http://10.1.2.3", "http://169.254.169.254",
 		"http://100.100.100.100", "http://[::1]", "https://device.local",
 		"https://user:pass@example.com", "ftp://example.com",
+		"http://[::ffff:127.0.0.1]", "http://[fe80::1%25en0]", "http://0.1.2.3",
+		"http://127.1", "http://intranet", "http://2130706433",
 	} {
 		if err := ValidatePublicRepoURL(value); err == nil {
 			t.Errorf("allowed unsafe repository URL %q", value)
@@ -85,13 +87,68 @@ func TestPublicRepoURLRejectsLocalTargets(t *testing.T) {
 	}
 }
 
-func TestPublicFetchUsesStandardTransport(t *testing.T) {
+func TestRepoMetadataURL(t *testing.T) {
+	for base, want := range map[string]string{
+		"https://example.org/path/?token=a": "https://example.org/path/manifest.json?token=a",
+		"file:///local repo":                "file:///local repo/manifest.json",
+		"http://127.0.0.1:8080":             "http://127.0.0.1:8080/manifest.json",
+	} {
+		if got, err := repoMetadataURL(base, "manifest.json"); err != nil || got != want {
+			t.Errorf("manifest for %q = %q, %v, want %q", base, got, err, want)
+		}
+	}
+	for _, base := range []string{"https://10.0.0.1", "http://169.254.169.254", "https://user@example.com"} {
+		if _, err := repoMetadataURL(base, "manifest.json"); err == nil {
+			t.Errorf("accepted %q for metadata", base)
+		}
+	}
+}
+
+func TestLocalRepositoryRequiresDevelopmentBuild(t *testing.T) {
+	const local = "http://localhost:8000"
+	t.Setenv("ZENPM_DEFAULT_REPO_URL", local)
+	if _, err := fetchClient(local+"/manifest.json", time.Second); err == nil {
+		t.Fatal("runtime configuration enabled the local development repository")
+	}
+	original := state.DefaultZenLabsRepoURL
+	t.Cleanup(func() { state.DefaultZenLabsRepoURL = original })
+	state.DefaultZenLabsRepoURL = local
+	client, err := fetchClient(local+"/manifest.json", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePublicRepoURL(local); err == nil {
+		t.Fatal("the browser API accepted the local repository")
+	}
+	for _, other := range []string{"http://localhost:8001", "https://localhost:8000", "http://user@localhost:8000", "http://device.local:8000"} {
+		if _, err := fetchClient(other, time.Second); err == nil {
+			t.Errorf("local build accepted %s", other)
+		}
+	}
+	originalRequest, _ := http.NewRequest(http.MethodGet, local+"/asset", nil)
+	for _, target := range []string{local + "/new", "http://localhost:9000/new", "http://127.0.0.1:8000/new"} {
+		redirect, _ := http.NewRequest(http.MethodGet, target, nil)
+		err := client.CheckRedirect(redirect, []*http.Request{originalRequest})
+		if (err == nil) != (target == local+"/new") {
+			t.Errorf("local redirect to %s returned %v", target, err)
+		}
+	}
+}
+
+func TestPublicFetchPreservesTransportSettings(t *testing.T) {
 	client, err := fetchClient("https://repo.zen-labs.org/manifest.json", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client.Transport != cabundle.Client(time.Second).Transport {
-		t.Fatal("public fetch replaced the standard HTTP transport")
+	standard := cabundle.Client(time.Second).Transport.(*http.Transport)
+	transport := client.Transport.(*http.Transport)
+	if transport == standard || transport.Proxy != nil || transport != publicRepoTransport() {
+		t.Fatal("public requests must use their own shared, direct transport")
+	}
+	if transport.ForceAttemptHTTP2 != standard.ForceAttemptHTTP2 ||
+		transport.TLSHandshakeTimeout != standard.TLSHandshakeTimeout ||
+		transport.TLSClientConfig.RootCAs != standard.TLSClientConfig.RootCAs {
+		t.Fatal("public transport lost the device TLS or HTTP protocol settings")
 	}
 	if client.CheckRedirect == nil {
 		t.Fatal("public fetch redirect validation is disabled")
@@ -1410,5 +1467,55 @@ func TestFetchToFileContextReportsUnknownSize(t *testing.T) {
 	}
 	if lastDone != 4 || lastTotal != -1 {
 		t.Fatalf("last report = %d of %d, want 4 of -1", lastDone, lastTotal)
+	}
+}
+
+func TestPublicTransportRejectsResolvedLoopback(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+	}))
+	defer server.Close()
+
+	client, err := fetchClient("https://repo.zen-labs.org", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the actual dialer without relying on external DNS.
+	target, _ := url.Parse(server.URL)
+	conn, err := client.Transport.(*http.Transport).DialContext(t.Context(), "tcp", net.JoinHostPort("localhost", target.Port()))
+	if conn != nil {
+		conn.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "non-public repository address") {
+		t.Fatalf("public dial to localhost = %v", err)
+	}
+	if _, err := FetchBytes(server.URL); err != nil || requests.Load() != 1 {
+		t.Fatalf("explicit local fetch = %v, requests = %d", err, requests.Load())
+	}
+}
+
+func TestCacheUninstallScriptKeepsDistinctIDsAndReplacesLinks(t *testing.T) {
+	dir := t.TempDir()
+	st := &state.State{ScriptDir: dir}
+	manager := New(st)
+	first := st.CachedUninstallScriptPath("a_b")
+	if err := manager.CacheUninstallScript("a_b", []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	second := st.CachedUninstallScriptPath("a/b")
+	if filepath.Dir(second) != dir || second == first || second == st.CachedUninstallScriptPath("a%2Fb") {
+		t.Fatalf("ambiguous script path %q", second)
+	}
+	if err := os.Symlink(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.CacheUninstallScript("a/b", []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{first: "first", second: "second"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Fatalf("cached script %q = %q, %v", path, data, err)
+		}
 	}
 }
