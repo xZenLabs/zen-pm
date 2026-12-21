@@ -75,12 +75,18 @@ func TestPublicRepoURLRejectsLocalTargets(t *testing.T) {
 		"https://user:pass@example.com", "ftp://example.com",
 		"http://[::ffff:127.0.0.1]", "http://[fe80::1%25en0]", "http://0.1.2.3",
 		"http://127.1", "http://intranet", "http://2130706433",
+		"https://repo..example.org", "https://[repo.example.org]",
+		"https://example.org:/repo", "https://example.org:0", "https://example.org:65536",
 	} {
 		if err := ValidatePublicRepoURL(value); err == nil {
 			t.Errorf("allowed unsafe repository URL %q", value)
 		}
 	}
-	for _, value := range []string{"https://repo.zen-labs.org", "http://example.com/repo", "https://example.com/asset?token=abc"} {
+	for _, value := range []string{
+		"https://repo.zen-labs.org", "http://example.com/repo", "https://example.com/asset?token=abc",
+		"https://repo.example.org.:8443/a%2Fb?token=a%2Bb", "https://[2606:4700:4700::1111]/repo",
+		"https://bücher.example/repo", "https://example.org?next=@other.example",
+	} {
 		if err := ValidatePublicRepoURL(value); err != nil {
 			t.Errorf("rejected public URL %q: %v", value, err)
 		}

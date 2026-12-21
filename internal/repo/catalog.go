@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1329,12 +1330,31 @@ func localRepoURL(target *url.URL) bool {
 		target.Scheme == "http" && target.Host == "localhost:8000"
 }
 
+// Require an explicit HTTP(S) origin with nonempty host labels or a bracketed
+// IP literal. Leave paths and queries to net/url so signed URLs stay intact.
+// URL.String percent-encodes non-ASCII hostnames when a URL is saved.
+const (
+	repoHostLabel = `[\pL\pM\pN_%-]+`
+	repoHostName  = repoHostLabel + `(?:\.` + repoHostLabel + `)*\.?`
+)
+
+var repoHTTPOrigin = regexp.MustCompile(`(?i)^https?://(?:` + repoHostName + `|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:[/?]|$)`)
+var errInvalidRepoURL = errors.New("repository URL must be a public HTTP(S) address")
+
 func parseRepoHTTPURL(rawURL string, allowLocalRepo bool) (*url.URL, error) {
+	if !repoHTTPOrigin.MatchString(rawURL) {
+		return nil, errInvalidRepoURL
+	}
 	target, err := url.Parse(rawURL)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") ||
 		target.User != nil || target.Fragment != "" ||
 		!(publicRepoHost(target.Hostname()) || allowLocalRepo && localRepoURL(target)) {
-		return nil, fmt.Errorf("repository URL must be a public HTTP(S) address")
+		return nil, errInvalidRepoURL
+	}
+	if port := target.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, fmt.Errorf("repository URL port must be between 1 and 65535")
+		}
 	}
 	return target, nil
 }

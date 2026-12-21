@@ -714,20 +714,20 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		body.URL = base.String()
+		repoURL := base.String()
 
 		// Priority and trust are backend-determined — callers cannot set them.
 		priority := repo.UserAddedPriority
 
 		trust := "trusted"
-		if repo.IsKindleForgeRepo(body.Name, body.URL) {
+		if repo.IsKindleForgeRepo(body.Name, repoURL) {
 			log.Infof("Repo %s: KindleForge registry — trust=%s", body.Name, trust)
-		} else if repo.IsReaderBackdropRepo(body.Name, body.URL) {
+		} else if repo.IsReaderBackdropRepo(body.Name, repoURL) {
 			log.Infof("Repo %s: ReaderBackdrop API — trust=%s", body.Name, trust)
 		} else {
 			// Auto-detect trust via manifest.json.sig signature.
 			var sigErr error
-			trust, sigErr = repo.VerifyRepoSignature(body.URL)
+			trust, sigErr = repo.VerifyRepoSignature(repoURL)
 			if sigErr != nil {
 				trust = "warn-unsigned"
 				log.Infof("Repo %s: %v — trust=%s", body.Name, sigErr, trust)
@@ -738,7 +738,7 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 
 		// Warn on plain-HTTP repos (signatures are meaningless over HTTP).
 		var warning string
-		if safety := repo.CheckRepoURLSafety(body.URL); safety != "" {
+		if safety := repo.CheckRepoURLSafety(repoURL); safety != "" {
 			log.Warnf("Repo %s: %s", body.Name, safety)
 			warning = safety
 			if trust == "signed" {
@@ -746,7 +746,7 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		if err := s.repos.Add(body.Name, body.URL, priority, trust); err != nil {
+		if err := s.repos.Add(body.Name, repoURL, priority, trust); err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
