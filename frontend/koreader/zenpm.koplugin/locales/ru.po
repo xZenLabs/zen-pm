@@ -90,9 +90,6 @@ msgstr "Всегда игнорировать"
 msgid "Always manually pick version"
 msgstr "Всегда выбирать версию вручную"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Другая операция уже выполняется. Подождите."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Вы уверены, что хотите очистить очередь?"
 
@@ -597,6 +594,12 @@ msgstr "README отсутствует."
 msgid "No release notes available."
 msgstr "Примечания к выпуску отсутствуют."
 
+msgid "Could not load the README."
+msgstr "Не удалось загрузить README."
+
+msgid "Could not load the release notes."
+msgstr "Не удалось загрузить примечания к выпуску."
+
 msgid "No repositories configured."
 msgstr "Репозитории не настроены."
 
@@ -683,9 +686,6 @@ msgstr "Очередь завершена: %d успешно, %d не удало
 
 msgid "Queue completed: %d succeeded."
 msgstr "Очередь завершена: %d выполнен успешно."
-
-msgid "Queue is running. Please wait."
-msgstr "Очередь работает. Пожалуйста, подождите."
 
 msgid "Queued"
 msgstr "В очереди"

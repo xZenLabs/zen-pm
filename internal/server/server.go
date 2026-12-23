@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 	"github.com/xZenLabs/zen-pm/internal/log"
 	"github.com/xZenLabs/zen-pm/internal/maintenance"
 	"github.com/xZenLabs/zen-pm/internal/pkg"
@@ -44,6 +44,10 @@ type Server struct {
 	// IdleTimeout stops an otherwise idle server. It is used by the Android
 	// companion so its foreground service does not remain alive indefinitely.
 	IdleTimeout time.Duration
+
+	// KOReaderUpdateDir is shared with the plugin even when the backend
+	// runs in the Android companion's private storage.
+	KOReaderUpdateDir string
 
 	mu             sync.Mutex
 	httpServer     *http.Server
@@ -79,8 +83,28 @@ type packageOperation struct {
 	ID        string `json:"id"`
 	PackageID string `json:"package_id"`
 	Action    string `json:"action"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
+	// Status is running, then succeeded, failed or cancelled.
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+	// CancelRequested reports a cancel the operation has not acted on yet,
+	// or did not act on because it had finished.
+	CancelRequested bool `json:"cancel_requested,omitempty"`
+	// Applying reports that the operation is changing files or records and
+	// will not stop on a cancel until that step ends.
+	Applying bool `json:"applying,omitempty"`
+	// Stage is downloading or installing while an install reports progress.
+	Stage string `json:"stage,omitempty"`
+	// CurrentPackage is the package being worked on, when it is a dependency
+	// rather than PackageID itself.
+	CurrentPackage string `json:"current_package,omitempty"`
+	// BytesDone and BytesTotal count the current download. BytesTotal is
+	// left out when the server did not give a size.
+	BytesDone  int64 `json:"bytes_done,omitempty"`
+	BytesTotal int64 `json:"bytes_total,omitempty"`
+
+	Update *koreaderUpdate `json:"update,omitempty"`
+
+	cancel context.CancelFunc
 }
 
 type readmeImagePreparer interface {
@@ -147,6 +171,7 @@ type pkgJSON struct {
 func New(st *state.State, repos *repo.Manager, pkgs *pkg.Manager, port int) *Server {
 	srv := &Server{st: st, repos: repos, pkgs: pkgs, port: port, done: make(chan struct{})}
 	if st != nil {
+		srv.KOReaderUpdateDir = st.TmpDir
 		srv.readmeImages = readmeimages.New(filepath.Join(st.CacheDir, "readme-images"))
 	}
 	return srv
@@ -188,6 +213,8 @@ func (s *Server) listenAndServe(addr string, bind func() (net.Listener, error)) 
 	mux.HandleFunc("/repos/", s.wrap(s.handleRepoByName))
 	mux.HandleFunc("/repo/refresh", s.wrap(s.handleRepoRefresh))
 	mux.HandleFunc("/koreader/plugins/scan", s.wrap(s.handleKOReaderPluginScan))
+	mux.HandleFunc("/koreader/update", s.wrap(s.handleKOReaderUpdate))
+	mux.HandleFunc("/koreader/update/check", s.wrap(s.handleKOReaderUpdate))
 	mux.HandleFunc("/packages", s.wrap(s.handlePackageList))
 	mux.HandleFunc("/packages/update", s.wrap(s.handlePackageUpdate))
 	mux.HandleFunc("/packages/", s.wrap(s.handlePackageAction))
@@ -230,6 +257,7 @@ func (s *Server) listenAndServe(addr string, bind func() (net.Listener, error)) 
 	// Bind before starting work so a duplicate daemon cannot refresh the same DB.
 	// Disk scanning must also stay off the path to the first health response.
 	s.runBackground(func() {
+		s.pruneKOReaderUpdates(time.Now())
 		catalog, needsRefresh := s.initialCatalogState()
 		if needsRefresh {
 			s.startCatalogRefresh()
@@ -463,7 +491,8 @@ func (s *Server) periodicRefresh() {
 		select {
 		case <-s.done:
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			s.pruneKOReaderUpdates(now)
 			if s.repos.CatalogAge() >= catalogMaxAge {
 				s.startCatalogRefresh()
 			}
@@ -680,23 +709,25 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "name and url required", http.StatusBadRequest)
 			return
 		}
-		if err := repo.ValidatePublicRepoURL(body.URL); err != nil {
+		base, err := repo.ParsePublicRepoURL(body.URL)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		repoURL := base.String()
 
 		// Priority and trust are backend-determined — callers cannot set them.
 		priority := repo.UserAddedPriority
 
 		trust := "trusted"
-		if repo.IsKindleForgeRepo(body.Name, body.URL) {
+		if repo.IsKindleForgeRepo(body.Name, repoURL) {
 			log.Infof("Repo %s: KindleForge registry — trust=%s", body.Name, trust)
-		} else if repo.IsReaderBackdropRepo(body.Name, body.URL) {
+		} else if repo.IsReaderBackdropRepo(body.Name, repoURL) {
 			log.Infof("Repo %s: ReaderBackdrop API — trust=%s", body.Name, trust)
 		} else {
 			// Auto-detect trust via manifest.json.sig signature.
 			var sigErr error
-			trust, sigErr = repo.VerifyRepoSignature(body.URL)
+			trust, sigErr = repo.VerifyRepoSignature(repoURL)
 			if sigErr != nil {
 				trust = "warn-unsigned"
 				log.Infof("Repo %s: %v — trust=%s", body.Name, sigErr, trust)
@@ -707,7 +738,7 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 
 		// Warn on plain-HTTP repos (signatures are meaningless over HTTP).
 		var warning string
-		if safety := repo.CheckRepoURLSafety(body.URL); safety != "" {
+		if safety := repo.CheckRepoURLSafety(repoURL); safety != "" {
 			log.Warnf("Repo %s: %s", body.Name, safety)
 			warning = safety
 			if trust == "signed" {
@@ -715,7 +746,7 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		if err := s.repos.Add(body.Name, body.URL, priority, trust); err != nil {
+		if err := s.repos.Add(body.Name, repoURL, priority, trust); err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 			return
 		}
@@ -763,10 +794,12 @@ func (s *Server) handleRepoByName(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "url required", http.StatusBadRequest)
 			return
 		}
-		if err := repo.ValidatePublicRepoURL(body.URL); err != nil {
+		base, err := repo.ParsePublicRepoURL(body.URL)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		body.URL = base.String()
 		if body.Priority == 0 {
 			body.Priority = 100
 		}
@@ -910,14 +943,7 @@ func (s *Server) handleRepoRefresh(w http.ResponseWriter, r *http.Request) {
 // writeSourceError passes a source's rate limit on to the client as a 429 with
 // the wait, so it can tell "try again later" from a broken source.
 func writeSourceError(w http.ResponseWriter, err error) {
-	var limited *repo.RateLimitedError
-	if errors.As(err, &limited) {
-		seconds := int((limited.RetryAfter() + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{"error": limited.Error(), "retry_after": seconds})
-		return
-	}
-	writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	writeFetchError(w, err, "")
 }
 
 // refreshResult names the repositories a refresh could not fetch. When others
@@ -928,11 +954,14 @@ func refreshResult(err error) map[string]interface{} {
 	if errors.As(err, &failure) {
 		failed := make([]map[string]interface{}, 0, len(failure.Failed))
 		for _, source := range failure.Failed {
+			explained := describeFetchError(source.Err, "")
 			item := map[string]interface{}{"name": source.Name, "error": source.Err.Error()}
-			if status := (*httpdiag.StatusError)(nil); errors.As(source.Err, &status) {
-				item["status"] = status.StatusCode
-			} else if limited := (*repo.RateLimitedError)(nil); errors.As(source.Err, &limited) {
-				item["status"] = http.StatusTooManyRequests
+			// A cause ZenPM does not know stays out of the reader's way.
+			if explained.Explained {
+				item["message"] = explained.Message
+			}
+			if explained.Status != 0 {
+				item["status"] = explained.Status
 			}
 			failed = append(failed, item)
 		}
@@ -1271,15 +1300,16 @@ func (s *Server) handlePackageAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	operationID := s.startPackageOperation(id, action)
+	operationID, ctx := s.startPackageOperation(id, action)
 
 	// Fire async; current clients poll the operation endpoint while older clients
 	// can continue observing the package list and log.
 	log.Infof("Package %s: starting %s", id, action)
 	s.runBackground(func() {
-		err := s.performPackageAction(id, action, asset, releaseTag, directGitHub)
-		s.finishPackageOperation(operationID, err)
-		if err != nil {
+		err := s.performPackageAction(ctx, id, action, asset, releaseTag, directGitHub)
+		if s.finishPackageOperation(operationID, err) == "cancelled" {
+			log.Infof("Package %s: %s cancelled", id, action)
+		} else if err != nil {
 			log.Errorf("Package %s %s failed: %v", id, action, err)
 		} else {
 			log.Infof("Package %s: %s complete", id, action)
@@ -1291,26 +1321,28 @@ func (s *Server) handlePackageAction(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) performPackageAction(id, action, asset, releaseTag string, directGitHub bool) error {
+func (s *Server) performPackageAction(ctx context.Context, id, action, asset, releaseTag string, directGitHub bool) error {
 	if action == "install" {
 		if directGitHub {
-			return s.pkgs.InstallGitHubRelease(id, releaseTag, asset)
+			return s.pkgs.InstallGitHubReleaseContext(ctx, id, releaseTag, asset)
 		}
 		if releaseTag != "" {
-			return s.pkgs.InstallRelease(id, releaseTag, asset)
+			return s.pkgs.InstallReleaseContext(ctx, id, releaseTag, asset)
 		}
-		return s.pkgs.InstallAsset(id, asset)
+		return s.pkgs.InstallAssetContext(ctx, id, asset)
 	}
 	if action == "reinstall" {
 		if directGitHub {
-			return s.pkgs.ReinstallGitHubRelease(id, asset, releaseTag)
+			return s.pkgs.ReinstallGitHubReleaseContext(ctx, id, asset, releaseTag)
 		}
-		return s.pkgs.Reinstall(id, asset, releaseTag)
+		return s.pkgs.ReinstallContext(ctx, id, asset, releaseTag)
 	}
-	return s.pkgs.Uninstall(id, asset)
+	return s.pkgs.UninstallContext(ctx, id, asset)
 }
 
-func (s *Server) startPackageOperation(packageID, action string) string {
+// startPackageOperation records a running operation and returns its id and
+// the context it runs under, which a cancel request ends.
+func (s *Server) startPackageOperation(packageID, action string) (string, context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.packageOps == nil {
@@ -1329,34 +1361,124 @@ func (s *Server) startPackageOperation(packageID, action string) string {
 	}
 	s.nextPackageOp++
 	id := strconv.FormatUint(s.nextPackageOp, 10)
+	ctx, cancel := context.WithCancel(context.Background())
 	s.packageOps[id] = packageOperation{
-		ID: id, PackageID: packageID, Action: action, Status: "running",
+		ID: id, PackageID: packageID, Action: action, Status: "running", cancel: cancel,
 	}
-	return id
+	ctx = pkg.WithCriticalHook(ctx, func(entering bool) {
+		s.setPackageOperationApplying(id, entering)
+	})
+	ctx = pkg.WithProgressHook(ctx, func(progress pkg.Progress) {
+		s.setPackageOperationProgress(id, progress)
+	})
+	return id, ctx
 }
 
-func (s *Server) finishPackageOperation(id string, err error) {
+// setPackageOperationProgress records how far a running operation has got.
+func (s *Server) setPackageOperationProgress(id string, progress pkg.Progress) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	operation, ok := s.packageOps[id]
+	if !ok || operation.Status != "running" {
+		return
+	}
+	operation.Stage = progress.Stage
+	operation.CurrentPackage = ""
+	if progress.Package != operation.PackageID {
+		operation.CurrentPackage = progress.Package
+	}
+	operation.BytesDone = max(progress.Downloaded, 0)
+	operation.BytesTotal = max(progress.Total, 0)
+	s.packageOps[id] = operation
+}
+
+// setPackageOperationApplying tracks the operation's critical sections. A
+// cancel that arrived during one takes effect as it ends.
+func (s *Server) setPackageOperationApplying(id string, applying bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	operation, ok := s.packageOps[id]
 	if !ok {
 		return
 	}
-	operation.Status = "succeeded"
-	if err != nil {
-		operation.Status = "failed"
-		operation.Error = err.Error()
+	operation.Applying = applying
+	if !applying && operation.CancelRequested && operation.cancel != nil {
+		operation.cancel()
 	}
 	s.packageOps[id] = operation
 }
 
+// finishPackageOperation records how the operation ended and returns its
+// final status. An operation that a cancel stopped is cancelled; one that
+// finished before the cancel could stop it keeps its own result.
+func (s *Server) finishPackageOperation(id string, err error) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	operation, ok := s.packageOps[id]
+	if !ok {
+		return ""
+	}
+	operation.Applying = false
+	operation.Status = "succeeded"
+	if err != nil && operation.CancelRequested && errors.Is(err, context.Canceled) {
+		operation.Status = "cancelled"
+		operation.CancelRequested = false
+	} else if err != nil {
+		operation.Status = "failed"
+		operation.Error = err.Error()
+	}
+	if operation.cancel != nil {
+		operation.cancel()
+		operation.cancel = nil
+	}
+	s.packageOps[id] = operation
+	return operation.Status
+}
+
+// cancelPackageOperation asks a running operation to stop. It stops at once
+// while downloading, or as soon as a step that changes files has finished.
+func (s *Server) cancelPackageOperation(id string) (packageOperation, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	operation, ok := s.packageOps[id]
+	if !ok {
+		return packageOperation{}, false
+	}
+	if operation.Status == "running" && !operation.CancelRequested {
+		operation.CancelRequested = true
+		if !operation.Applying && operation.cancel != nil {
+			operation.cancel()
+		}
+		s.packageOps[id] = operation
+		log.Infof("Package %s: cancel of %s requested", operation.PackageID, operation.Action)
+	}
+	return operation, true
+}
+
 func (s *Server) handlePackageOperation(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	id := strings.TrimPrefix(r.URL.Path, "/package-operations/")
+	if cancelID, ok := strings.CutSuffix(id, "/cancel"); ok {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		if cancelID == "" || strings.Contains(cancelID, "/") {
+			http.Error(w, "invalid operation id", http.StatusBadRequest)
+			return
+		}
+		operation, ok := s.cancelPackageOperation(cancelID)
+		if !ok {
+			http.Error(w, "package operation not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, operation)
+		return
+	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET required", http.StatusMethodNotAllowed)
 		return
 	}
-	id := strings.TrimPrefix(r.URL.Path, "/package-operations/")
 	if id == "" || strings.Contains(id, "/") {
 		http.Error(w, "invalid operation id", http.StatusBadRequest)
 		return
@@ -1429,7 +1551,7 @@ func (s *Server) handlePackagePreview(w http.ResponseWriter, r *http.Request, id
 		}
 		s.mu.Unlock()
 		if job.err != nil {
-			writeSourceError(w, job.err)
+			writeFetchError(w, job.err, entry.IconURL)
 			return
 		}
 		if job.transparent {
@@ -1552,7 +1674,8 @@ func (s *Server) handlePackageReadme(w http.ResponseWriter, r *http.Request, id 
 	}
 	document, err := releases.FetchReadmeDocument(readmeURL)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		log.Warnf("Could not load README for %s: %v", id, err)
+		writeFetchError(w, err, readmeURL)
 		return
 	}
 	response := map[string]interface{}{
@@ -1621,7 +1744,8 @@ func (s *Server) handlePackageReleaseNotes(w http.ResponseWriter, r *http.Reques
 	for _, notesURL := range notesURLs {
 		document, err := releases.FetchReadmeDocument(notesURL)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			log.Warnf("Could not load release notes for %s: %v", id, err)
+			writeFetchError(w, err, notesURL)
 			return
 		}
 		if baseURL == "" {

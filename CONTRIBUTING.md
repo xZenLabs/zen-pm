@@ -88,6 +88,19 @@ This compiles the macOS backend, deploys `zenpm.koplugin` to the emulator, and
 restarts and focuses KOReader. The command stays attached so its log output is
 visible; press Ctrl-C to stop it.
 
+To test a local catalog, serve the ZenPM repository checkout (the directory
+containing `manifest.json`) in a separate terminal with
+`python3 -m http.server 8000 --bind 127.0.0.1`. Start the emulator from the
+ZenPM project directory with the following command.
+
+```sh
+./build.sh --dev --local
+```
+
+This build uses `http://localhost:8000` for ZenLabs. Local redirects must stay
+on that origin. Run `./build.sh --dev` again to switch back to the public
+repository. Production builds reject loopback repository downloads.
+
 ### Static linting (LuaCheck)
 
 this project uses [LuaCheck](https://github.com/mpeterv/luacheck) for static analysis.

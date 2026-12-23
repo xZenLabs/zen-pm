@@ -90,9 +90,6 @@ msgstr "总是忽略"
 msgid "Always manually pick version"
 msgstr "始终手动选择版本"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "另一个操作正在进行。请稍候。"
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "您确定要清除队列吗？"
 
@@ -597,6 +594,12 @@ msgstr "没有可用的自述文件。"
 msgid "No release notes available."
 msgstr "没有可用的发行说明。"
 
+msgid "Could not load the README."
+msgstr "无法加载 README。"
+
+msgid "Could not load the release notes."
+msgstr "无法加载发行说明。"
+
 msgid "No repositories configured."
 msgstr "未配置仓库。"
 
@@ -683,9 +686,6 @@ msgstr "队列完成：%d成功，%d失败。"
 
 msgid "Queue completed: %d succeeded."
 msgstr "队列完成：%d成功。"
-
-msgid "Queue is running. Please wait."
-msgstr "队列正在运行。请稍等。"
 
 msgid "Queued"
 msgstr "排队"

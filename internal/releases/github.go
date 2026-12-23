@@ -1,6 +1,7 @@
 package releases
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,10 +29,11 @@ type ReleaseAsset struct {
 }
 
 type Release struct {
-	TagName    string         `json:"tag_name"`
-	Name       string         `json:"name,omitempty"`
-	Prerelease bool           `json:"prerelease,omitempty"`
-	Assets     []ReleaseAsset `json:"assets"`
+	PublishedAt string         `json:"-"`
+	TagName     string         `json:"tag_name"`
+	Name        string         `json:"name,omitempty"`
+	Prerelease  bool           `json:"prerelease,omitempty"`
+	Assets      []ReleaseAsset `json:"assets"`
 }
 
 // ReadmeDocument is the raw README Markdown together with the directory used
@@ -130,6 +132,10 @@ func readmeBaseURL(readmeURL *url.URL) (string, error) {
 // paginates the result for display; fetching them all at once keeps GitHub API
 // calls low, which matters under the anonymous rate limit (60 req/hr per IP).
 func FetchGitHubReleases(source string, limit int) ([]Release, error) {
+	return fetchRepositoryReleases(context.Background(), source, limit)
+}
+
+func fetchRepositoryReleases(ctx context.Context, source string, limit int) ([]Release, error) {
 	repository, ok := GitHubRepository(source)
 	if !ok {
 		return nil, fmt.Errorf("source is not a GitHub repository")
@@ -140,17 +146,22 @@ func FetchGitHubReleases(source string, limit int) ([]Release, error) {
 	if limit > 100 {
 		limit = 100
 	}
-	path := fmt.Sprintf("/repos/%s/releases?per_page=%d", repository, limit)
-	data, err := githubRequest(path, "application/vnd.github+json")
+	return fetchGitHubReleases(ctx, fmt.Sprintf("/repos/%s/releases?per_page=%d", repository, limit))
+}
+
+func fetchGitHubReleases(ctx context.Context, path string) ([]Release, error) {
+	data, err := githubRequest(ctx, path, "application/vnd.github+json")
 	if err != nil {
 		return nil, err
 	}
 	var response []struct {
-		TagName    string `json:"tag_name"`
-		Name       string `json:"name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-		Assets     []struct {
+		TagName     string `json:"tag_name"`
+		Name        string `json:"name"`
+		Draft       bool   `json:"draft"`
+		PublishedAt string `json:"published_at"`
+		CreatedAt   string `json:"created_at"`
+		Prerelease  bool   `json:"prerelease"`
+		Assets      []struct {
 			Name   string `json:"name"`
 			URL    string `json:"browser_download_url"`
 			Size   int64  `json:"size"`
@@ -165,11 +176,15 @@ func FetchGitHubReleases(source string, limit int) ([]Release, error) {
 		if item.Draft || strings.TrimSpace(item.TagName) == "" {
 			continue
 		}
+		if item.PublishedAt == "" {
+			item.PublishedAt = item.CreatedAt
+		}
 		release := Release{
-			TagName:    item.TagName,
-			Name:       item.Name,
-			Prerelease: item.Prerelease,
-			Assets:     []ReleaseAsset{},
+			PublishedAt: item.PublishedAt,
+			TagName:     item.TagName,
+			Name:        item.Name,
+			Prerelease:  item.Prerelease,
+			Assets:      []ReleaseAsset{},
 		}
 		for _, asset := range item.Assets {
 			if strings.HasSuffix(strings.ToLower(asset.Name), ".zip") && asset.URL != "" {
@@ -188,13 +203,17 @@ func FetchGitHubReleases(source string, limit int) ([]Release, error) {
 // filename or a suffix beginning with a dot (for example, ".koplugin.zip").
 // Version and ABI spelling changes are tolerated when unambiguous.
 func ResolveGitHubReleaseAsset(source, tag, asset string) (Release, ReleaseAsset, error) {
+	return ResolveGitHubReleaseAssetContext(context.Background(), source, tag, asset)
+}
+
+func ResolveGitHubReleaseAssetContext(ctx context.Context, source, tag, asset string) (Release, ReleaseAsset, error) {
 	tag = strings.TrimSpace(tag)
 	asset = strings.TrimSpace(asset)
 	if asset == "" {
 		return Release{}, ReleaseAsset{}, fmt.Errorf("release asset name is required")
 	}
 
-	releases, err := FetchGitHubReleases(source, 30)
+	releases, err := fetchRepositoryReleases(ctx, source, 30)
 	if err != nil {
 		return Release{}, ReleaseAsset{}, err
 	}
@@ -251,10 +270,13 @@ func LatestGitHubRelease(source, asset string, allowPrerelease bool) (Release, R
 	return latest, latestAsset, nil
 }
 
-func githubRequest(path, accept string) ([]byte, error) {
+func githubRequest(ctx context.Context, path, accept string) ([]byte, error) {
 	var lastErr error
 	for attempt := 1; attempt <= releaseRequestAttempts; attempt++ {
-		data, retry, err := githubRequestOnce(path, accept)
+		data, retry, err := githubRequestOnce(ctx, path, accept)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
 			return data, nil
 		}
@@ -262,13 +284,17 @@ func githubRequest(path, accept string) ([]byte, error) {
 		if !retry || attempt == releaseRequestAttempts {
 			return nil, err
 		}
-		time.Sleep(releaseRetryDelay * time.Duration(attempt))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(releaseRetryDelay * time.Duration(attempt)):
+		}
 	}
 	return nil, lastErr
 }
 
-func githubRequestOnce(path, accept string) (data []byte, retry bool, err error) {
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(githubAPIBaseURL, "/")+path, nil)
+func githubRequestOnce(ctx context.Context, path, accept string) (data []byte, retry bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(githubAPIBaseURL, "/")+path, nil)
 	if err != nil {
 		return nil, false, err
 	}

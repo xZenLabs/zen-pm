@@ -198,6 +198,14 @@ local font_icon, is_icon = Images.package_icon({ category = "fonts" })
 assert(font_icon == custom.fonts and is_icon, "custom PNG category icons must retain icon rendering")
 custom = {}
 assert(Images.asset("close.svg") == root .. "/assets/close.svg", "disabled custom icons keep bundled assets")
+local legacy_packs = package.loaded["common/icon_packs"]
+package.loaded["common/ui/icons/icon_packs"] = {
+    getActivePackDirectory = function() return cache_root .. "/icons" end,
+    resolve = function(name) return name == "close" and cache_root .. "/icons/v5-close.svg" or nil end,
+}
+assert(Images.custom_icon("close") == cache_root .. "/icons/v5-close.svg", "ZenOS 5.0's module name wins")
+package.loaded["common/ui/icons/icon_packs"] = nil
+assert(package.loaded["common/icon_packs"] == legacy_packs)
 package.loaded["common/icon_packs"] = nil
 
 remove_tree(cache_root)

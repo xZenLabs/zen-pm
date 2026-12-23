@@ -21,7 +21,8 @@ local _ = require("gettext")
 
 local Modals = {}
 local status_modal = nil
-local ok_android = pcall(require, "android")
+-- Only KOReader's Android device loads it: a require elsewhere is a slow failed search.
+local ok_android = package.loaded["android"] ~= nil
 
 local ClearableInputText = InputText:extend{}
 
@@ -110,8 +111,8 @@ function Modals.status(text)
     return status_modal
 end
 
-function Modals.close_status()
-    if status_modal then
+function Modals.close_status(expected)
+    if status_modal and (expected == nil or status_modal == expected) then
         UIManager:close(status_modal)
         status_modal = nil
     end

@@ -90,9 +90,6 @@ msgstr "Завжди ігноруйте"
 msgid "Always manually pick version"
 msgstr "Завжди вибирайте версію вручну"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Ще одна операція триває. Будь ласка, зачекайте."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Ви впевнені, що бажаєте очистити чергу?"
 
@@ -597,6 +594,12 @@ msgstr "README недоступний."
 msgid "No release notes available."
 msgstr "Немає приміток до випуску."
 
+msgid "Could not load the README."
+msgstr "Не вдалося завантажити README."
+
+msgid "Could not load the release notes."
+msgstr "Не вдалося завантажити примітки до випуску."
+
 msgid "No repositories configured."
 msgstr "Немає налаштованих репозиторіїв."
 
@@ -683,9 +686,6 @@ msgstr "Черга завершена: %d вдалося, %d не вдалося
 
 msgid "Queue completed: %d succeeded."
 msgstr "Черга завершена: %d завершено."
-
-msgid "Queue is running. Please wait."
-msgstr "Черга працює. Будь ласка, зачекайте."
 
 msgid "Queued"
 msgstr "У черзі"

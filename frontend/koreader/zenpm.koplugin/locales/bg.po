@@ -90,9 +90,6 @@ msgstr "Винаги игнорирайте"
 msgid "Always manually pick version"
 msgstr "Винаги ръчно избирайте версия"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Друга операция е в ход. Моля, изчакайте."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Сигурни ли сте, че искате да изчистите опашката?"
 
@@ -597,6 +594,12 @@ msgstr "Няма наличен README."
 msgid "No release notes available."
 msgstr "Няма налични бележки за изданието."
 
+msgid "Could not load the README."
+msgstr "Неуспешно зареждане на README."
+
+msgid "Could not load the release notes."
+msgstr "Неуспешно зареждане на бележките за изданието."
+
 msgid "No repositories configured."
 msgstr "Няма конфигурирани хранилища."
 
@@ -683,9 +686,6 @@ msgstr "Опашката е завършена: %d успешно, %d неусп
 
 msgid "Queue completed: %d succeeded."
 msgstr "Опашката е завършена: %d е успешно."
-
-msgid "Queue is running. Please wait."
-msgstr "Опашката се изпълнява. моля изчакайте"
 
 msgid "Queued"
 msgstr "На опашка"

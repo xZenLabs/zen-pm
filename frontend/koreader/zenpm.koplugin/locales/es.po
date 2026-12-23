@@ -90,9 +90,6 @@ msgstr "ignorar siempre"
 msgid "Always manually pick version"
 msgstr "Elija siempre la versión manualmente"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Hay otra operacion en curso. Espera."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "¿Estás seguro de que quieres borrar la cola?"
 
@@ -597,6 +594,12 @@ msgstr "No hay archivos LÉAME disponibles."
 msgid "No release notes available."
 msgstr "No hay notas de versión disponibles."
 
+msgid "Could not load the README."
+msgstr "No se pudo cargar el README."
+
+msgid "Could not load the release notes."
+msgstr "No se pudieron cargar las notas de versión."
+
 msgid "No repositories configured."
 msgstr "No hay repositorios configurados."
 
@@ -683,9 +686,6 @@ msgstr "Cola completada: %d tuvo éxito, %d falló."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Cola completada: %d exitosa."
-
-msgid "Queue is running. Please wait."
-msgstr "La cola se está ejecutando. Espere por favor."
 
 msgid "Queued"
 msgstr "En cola"

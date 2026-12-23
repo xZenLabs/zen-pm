@@ -223,6 +223,7 @@ paths:
                 failed:
                   - name: ZenLabs
                     error: "fetch https://repo.zen-labs.org/manifest.json: HTTP GET https://repo.zen-labs.org/manifest.json returned 503 Service Unavailable"
+                    message: The server at repo.zen-labs.org is having problems (HTTP 503). Try again later.
                     status: 503
                 log: ""
   /koreader/plugins/scan:
@@ -443,7 +444,7 @@ paths:
         "404":
           $ref: "#/components/responses/TextError"
         "502":
-          $ref: "#/components/responses/TextError"
+          $ref: "#/components/responses/FetchError"
   /packages/{id}/releases:
     parameters:
       - $ref: "#/components/parameters/PackageId"
@@ -504,6 +505,35 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PackageOperation"
+        "404":
+          $ref: "#/components/responses/TextError"
+        "405":
+          $ref: "#/components/responses/TextError"
+  /package-operations/{operationId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OperationId"
+    post:
+      tags:
+        - Packages
+      summary: Ask a running package operation to stop
+      description: |
+        Stops the operation at the next point where stopping leaves no partial
+        change. While it is downloading, that is at once. While it is changing
+        files or installed-state records (`applying` is true) it finishes that
+        step first; uninstalls, install scripts and a reinstall's uninstall and
+        install are single steps. Poll the operation for the result: `cancelled`
+        when the operation stopped, otherwise the result it reached. Cancelling a
+        finished operation changes nothing.
+      operationId: cancelPackageOperation
+      responses:
+        "200":
+          description: The operation, with `cancel_requested` set while it is still running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PackageOperation"
+        "400":
+          $ref: "#/components/responses/TextError"
         "404":
           $ref: "#/components/responses/TextError"
         "405":
@@ -733,6 +763,19 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
           example:
             error: repo "my-repo" already exists
+    FetchError:
+      description: >-
+        Content that comes from another website could not be fetched. `error` says why in a sentence to show
+        the reader; `detail` is the full error for logs.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/FetchErrorResponse"
+          example:
+            error: No network connection. Turn on Wi-Fi, then try again.
+            detail: >-
+              README request: Get "https://repo.zen-labs.org/packages/koreader/reader/README.md": dial tcp:
+              lookup repo.zen-labs.org on 192.168.1.1:53: dial udp 192.168.1.1:53: connect: network is unreachable
     TextError:
       description: Plain-text error response emitted by legacy handlers.
       content:
@@ -876,7 +919,11 @@ components:
           example: ReaderBackdrop
         error:
           type: string
-          description: Why the repository could not be fetched.
+          description: Why the repository could not be fetched, with the full error chain.
+        message:
+          type: string
+          description: The same reason in a sentence to show the reader. Left out when ZenPM does not recognise the cause.
+          example: No network connection. Turn on Wi-Fi, then try again.
         status:
           type: integer
           description: HTTP status the repository answered with, when it answered.
@@ -1094,12 +1141,33 @@ components:
           type: string
         action:
           type: string
-          enum: [install, reinstall, uninstall]
+          enum: [install, reinstall, uninstall, update, check]
         status:
           type: string
-          enum: [running, succeeded, failed]
+          enum: [running, succeeded, failed, cancelled]
         error:
           type: string
+        cancel_requested:
+          type: boolean
+          description: A cancel was asked for and the operation has not stopped for it yet, or finished before it could.
+        applying:
+          type: boolean
+          description: The operation is changing files or records and will act on a cancel once that step ends.
+        stage:
+          type: string
+          enum: [downloading, installing]
+          description: How far an install has got. Absent for an uninstall and before the first download starts.
+        current_package:
+          type: string
+          description: The dependency being worked on, when it is not `package_id` itself.
+        bytes_done:
+          type: integer
+          format: int64
+          description: Bytes of the current download written so far. Absent outside a download.
+        bytes_total:
+          type: integer
+          format: int64
+          description: Size of the current download. Absent when the server gave no size.
     ErrorResponse:
       type: object
       required:
@@ -1107,6 +1175,25 @@ components:
       properties:
         error:
           type: string
+    FetchErrorResponse:
+      type: object
+      required:
+        - error
+        - detail
+      properties:
+        error:
+          type: string
+          description: Why the content could not be fetched, in a sentence to show the reader.
+        detail:
+          type: string
+          description: The full error, for logs.
+        status:
+          type: integer
+          description: HTTP status the website answered with, when it answered.
+          example: 404
+        retry_after:
+          type: integer
+          description: Seconds to wait before asking again, when the website is limiting requests.
     ClientLogRequest:
       type: object
       required:

@@ -3,6 +3,7 @@ package pkg
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -453,6 +454,69 @@ func TestInstallKOReaderPluginUnwrapsPluginsDirectory(t *testing.T) {
 	}
 }
 
+// The module here is a wrong guess from the asset name: the archive root and the
+// recorded path must decide which directory is installed and removed.
+func TestGenericPluginWithMisguessedModuleInstallsAndUninstalls(t *testing.T) {
+	t.Setenv("ZENPM_HOME", filepath.Join(t.TempDir(), "ZenPM"))
+	root := t.TempDir()
+	plugins := filepath.Join(root, "plugins")
+	other := filepath.Join(plugins, "other.koplugin")
+	if err := os.MkdirAll(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "reader.lua"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZENPM_KOREADER_DIR", root)
+	t.Setenv("ZENPM_KOREADER_PLUGIN_DIR", plugins)
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const asset = "webtoon-v1.2-full-background.koplugin.zip"
+	entry := &repo.CatalogEntry{ID: "webtoon", PluginModule: "webtoon-v1.2-full-background", SourceAsset: asset}
+	manager := &Manager{st: st, plat: "host"}
+	data := zipContents(t, map[string]string{"webtoon.koplugin/main.lua": "return {}\n"})
+
+	_, path, err := manager.installKOReaderPlugin(entry, root, asset, assetFile(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(plugins, "webtoon.koplugin")
+	if path != destination {
+		t.Fatalf("installed path = %q, want %q", path, destination)
+	}
+
+	outside := filepath.Join(t.TempDir(), "webtoon.koplugin")
+	if err := os.MkdirAll(outside, 0755); err != nil {
+		t.Fatal(err)
+	}
+	track := func(path string) {
+		t.Helper()
+		if err := st.AppendInstalled(state.InstalledEntry{ID: entry.ID, Asset: asset, InstallPath: path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	track(outside)
+	if err := manager.uninstallGenericKOReader(entry, asset, genericPluginInstaller); err == nil {
+		t.Fatal("uninstall accepted a tracked path outside the plugins directories")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("outside directory changed: %v", err)
+	}
+
+	track(destination)
+	if err := manager.uninstallGenericKOReader(entry, asset, genericPluginInstaller); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("plugin directory still exists: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("unrelated plugin changed: %v", err)
+	}
+}
+
 func TestReplaceTreeStagesBeforeRemovingExistingPlugin(t *testing.T) {
 	root := t.TempDir()
 	destination := filepath.Join(root, "plugins", "zen_ui.koplugin")
@@ -464,7 +528,7 @@ func TestReplaceTreeStagesBeforeRemovingExistingPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := replaceTree(filepath.Join(root, "missing-update"), destination)
+	err := replaceTree(filepath.Join(root, "missing-update"), filepath.Dir(destination), filepath.Base(destination))
 	if err == nil {
 		t.Fatal("replaceTree succeeded with a missing update tree")
 	}
@@ -479,7 +543,7 @@ func TestReplaceTreeStagesBeforeRemovingExistingPlugin(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(update, "main.lua"), []byte("return {}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceTree(update, destination); err != nil {
+	if err := replaceTree(update, filepath.Dir(destination), filepath.Base(destination)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(destination, "main.lua")); err != nil {
@@ -505,10 +569,10 @@ func TestReplaceTreeContinuesWhenStageChmodIsNotPermitted(t *testing.T) {
 	}
 
 	originalChmodInstallStage := chmodInstallStage
-	chmodInstallStage = func(string, os.FileMode) error { return syscall.EPERM }
+	chmodInstallStage = func(*os.Root, string, os.FileMode) error { return syscall.EPERM }
 	defer func() { chmodInstallStage = originalChmodInstallStage }()
 
-	if err := replaceTree(update, destination); err != nil {
+	if err := replaceTree(update, filepath.Dir(destination), filepath.Base(destination)); err != nil {
 		t.Fatalf("replaceTree failed when chmod was not permitted: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(destination, "main.lua")); err != nil {
@@ -796,7 +860,7 @@ func TestResolveInstallAssetRequiresVersionsMetadataForRequestedRelease(t *testi
 		}]`,
 	}
 
-	_, _, err := (&Manager{}).resolveInstallAssetURL(entry, "plugin.koplugin.zip", "v1.4.3", false)
+	_, _, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "plugin.koplugin.zip", "v1.4.3", false)
 	if err == nil || !strings.Contains(err.Error(), "has no versions metadata") {
 		t.Fatalf("download error = %v, want missing versions metadata error", err)
 	}
@@ -807,7 +871,7 @@ func TestResolveInstallAssetDirectRequiresGitHubSource(t *testing.T) {
 		ID: "plugin", Source: "https://example.com/owner/plugin", SourceAsset: "plugin.koplugin.zip",
 		Platforms: []string{"koreader"},
 	}
-	if _, _, err := (&Manager{}).resolveInstallAssetURL(entry, "", "v2.0.0", true); err == nil || !strings.Contains(err.Error(), "GitHub repository") {
+	if _, _, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "", "v2.0.0", true); err == nil || !strings.Contains(err.Error(), "GitHub repository") {
 		t.Fatalf("direct GitHub error = %v", err)
 	}
 }
@@ -822,7 +886,7 @@ func TestResolveInstallAssetDirectUsesCatalogForImages(t *testing.T) {
 		Source: "https://github.com/example/wallpapers",
 		Assets: `[{"arch":"any","asset":"clouds.jpg","url":"` + srv.URL + `/clouds.jpg"}]`,
 	}
-	name, assetURL, err := (&Manager{}).resolveInstallAssetURL(entry, "clouds.jpg", "v2.0.0", true)
+	name, assetURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "clouds.jpg", "v2.0.0", true)
 	if err != nil || name != "clouds.jpg" || assetURL != srv.URL+"/clouds.jpg" {
 		t.Fatalf("resolve image = %q, %q, %v", name, assetURL, err)
 	}
@@ -852,7 +916,7 @@ func TestResolveInstallAssetUsesVersionsURL(t *testing.T) {
 		VersionsURL: versionsServer.URL,
 	}
 
-	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(entry, "rakuyomi-kindlehf-v1.39.4.zip", "v1.40.0-pre", false)
+	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "rakuyomi-kindlehf-v1.39.4.zip", "v1.40.0-pre", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -883,7 +947,7 @@ func TestResolveInstallAssetUsesVersionsAssetForRequestedSourceRelease(t *testin
 		VersionsURL: versionsServer.URL,
 	}
 
-	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(entry, "source-code.zip", "v0.2.3", false)
+	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "source-code.zip", "v0.2.3", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -905,7 +969,7 @@ func TestResolveInstallAssetUsesSourceURLWithoutSourceReleases(t *testing.T) {
 		SourceURL:  assetServer.URL,
 	}
 
-	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(entry, "", "", false)
+	name, gotURL, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -922,7 +986,7 @@ func TestResolveInstallAssetRequiresExplicitFontURL(t *testing.T) {
 		Assets:   `[{"asset":"font-cartisse.zip"}]`,
 	}
 
-	_, _, err := (&Manager{}).resolveInstallAssetURL(entry, "font-cartisse.zip", "v4.1", false)
+	_, _, err := (&Manager{}).resolveInstallAssetURL(context.Background(), entry, "font-cartisse.zip", "v4.1", false)
 	if err == nil || !strings.Contains(err.Error(), "requires an explicit asset URL") {
 		t.Fatalf("download error = %v, want explicit asset URL error", err)
 	}
@@ -1199,7 +1263,7 @@ func TestTransitionalManifestUpdatesExistingLegacyRootInPlace(t *testing.T) {
 	if err := New(st, repo.New(st), "host").Update("zen-ui"); err != nil {
 		t.Fatal(err)
 	}
-	if version, err := koreaderPluginVersion(legacyPath); err != nil || version != "3.0.0" {
+	if version, err := koreaderPluginVersion(filepath.Dir(legacyPath), filepath.Base(legacyPath)); err != nil || version != "3.0.0" {
 		t.Fatalf("legacy root version = %q, %v", version, err)
 	}
 	if _, err := os.Lstat(filepath.Join(plugins, "zenos.koplugin")); !os.IsNotExist(err) {
@@ -1266,7 +1330,7 @@ func TestTransitionalManifestCanonicalUpdateRefusesWithoutCanonicalAsset(t *test
 	if err := New(st, repo.New(st), "host").Update("zen-ui"); err == nil {
 		t.Fatal("canonical update unexpectedly succeeded without a canonical asset")
 	}
-	if version, err := koreaderPluginVersion(canonicalPath); err != nil || version != "2.5.4" {
+	if version, err := koreaderPluginVersion(filepath.Dir(canonicalPath), filepath.Base(canonicalPath)); err != nil || version != "2.5.4" {
 		t.Fatalf("canonical root version changed = %q, %v", version, err)
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "unchanged" {
@@ -1392,7 +1456,7 @@ func TestUpdateGenericPluginStaysOnExistingAliasRoot(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(plugins, "zenos.koplugin")); !os.IsNotExist(err) {
 		t.Fatalf("update created a side-by-side canonical root: %v", err)
 	}
-	if version, err := koreaderPluginVersion(legacyPath); err != nil || version != "3.0.0" {
+	if version, err := koreaderPluginVersion(filepath.Dir(legacyPath), filepath.Base(legacyPath)); err != nil || version != "3.0.0" {
 		t.Fatalf("legacy compatibility root version = %q, %v", version, err)
 	}
 	installed, err := st.ReadInstalled()
@@ -1455,7 +1519,7 @@ func TestReinstallGenericPluginAllowsHistoricLegacyAssetAfterCanonicalRemoval(t 
 		t.Fatalf("canonical root remains after historic downgrade: %v", err)
 	}
 	legacyPath := filepath.Join(plugins, "zen_ui.koplugin")
-	if version, err := koreaderPluginVersion(legacyPath); err != nil || version != "2.5.4" {
+	if version, err := koreaderPluginVersion(filepath.Dir(legacyPath), filepath.Base(legacyPath)); err != nil || version != "2.5.4" {
 		t.Fatalf("historic legacy root version = %q, %v", version, err)
 	}
 	installed, err := st.ReadInstalled()
@@ -2814,5 +2878,42 @@ func TestUpdateSkipsOnlyMatchingIgnoredUpdateVersion(t *testing.T) {
 	installed, err := st.ReadInstalled()
 	if err != nil || len(installed) != 1 || installed[0].Version != "1.0.0" || installed[0].UpdateIgnoredVersion != "2.0.0" {
 		t.Fatalf("installed = %#v, %v", installed, err)
+	}
+}
+
+func TestKOReaderTreeOperationsRequireSingleNames(t *testing.T) {
+	plugins, source := t.TempDir(), t.TempDir()
+	for _, name := range []string{".", "..", "../other.koplugin", "sub/other.koplugin", `sub\other.koplugin`, "/other.koplugin"} {
+		if err := replaceTree(source, plugins, name); err == nil {
+			t.Errorf("accepted install name %q", name)
+		}
+		if err := removeKOReaderPluginPath(plugins, name); err == nil {
+			t.Errorf("accepted removal name %q", name)
+		}
+	}
+}
+
+func TestKOReaderTreeReplacesLinkWithoutTouchingTarget(t *testing.T) {
+	plugins, source, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	name := "reader.koplugin"
+	for _, dir := range []string{source, outside} {
+		if err := os.Mkdir(filepath.Join(dir, "__MACOSX"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(plugins, name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTree(source, plugins, name); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(filepath.Join(plugins, name)); err != nil || !info.IsDir() {
+		t.Fatalf("replacement is not a directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(plugins, name, "__MACOSX")); !os.IsNotExist(err) {
+		t.Fatalf("installed archive metadata: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "__MACOSX")); err != nil {
+		t.Fatalf("changed link target: %v", err)
 	}
 }

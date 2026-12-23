@@ -90,9 +90,6 @@ msgstr "Negeer altijd"
 msgid "Always manually pick version"
 msgstr "Kies altijd handmatig de versie"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Er is een andere bewerking bezig. Wacht even."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Weet u zeker dat u de wachtrij wilt wissen?"
 
@@ -597,6 +594,12 @@ msgstr "Geen README beschikbaar."
 msgid "No release notes available."
 msgstr "Geen release-opmerkingen beschikbaar."
 
+msgid "Could not load the README."
+msgstr "Kan README niet laden."
+
+msgid "Could not load the release notes."
+msgstr "Kan release-opmerkingen niet laden."
+
 msgid "No repositories configured."
 msgstr "Geen repositories geconfigureerd."
 
@@ -683,9 +686,6 @@ msgstr "Wachtrij voltooid: %d geslaagd, %d mislukt."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Wachtrij voltooid: %d geslaagd."
-
-msgid "Queue is running. Please wait."
-msgstr "Wachtrij loopt. Wacht alstublieft."
 
 msgid "Queued"
 msgstr "In de wachtrij"

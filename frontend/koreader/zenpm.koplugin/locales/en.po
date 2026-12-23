@@ -93,9 +93,6 @@ msgstr "Always ignore"
 msgid "Always manually pick version"
 msgstr "Always manually pick version"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Another operation is in progress. Please wait."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Are you sure you want to clear the queue?"
 
@@ -200,6 +197,9 @@ msgstr "Could not connect to GitHub: "
 
 msgid "Could not connect to GitHub: HTTPS support is unavailable in this KOReader build."
 msgstr "Could not connect to GitHub: HTTPS support is unavailable in this KOReader build."
+
+msgid "Connection to %s timed out (%s)."
+msgstr "Connection to %s timed out (%s)."
 
 msgid "Could not create ZenPM directory: "
 msgstr "Could not create ZenPM directory: "
@@ -615,6 +615,12 @@ msgstr "No README available."
 msgid "No release notes available."
 msgstr "No release notes available."
 
+msgid "Could not load the README."
+msgstr "Could not load the README."
+
+msgid "Could not load the release notes."
+msgstr "Could not load the release notes."
+
 msgid "No repositories configured."
 msgstr "No repositories configured."
 
@@ -696,14 +702,71 @@ msgstr "Queue"
 msgid "Queue %d/%d: "
 msgstr "Queue %d/%d: "
 
+msgid "Queue cancelled: %d succeeded, %d failed, %d cancelled."
+msgstr "Queue cancelled: %d succeeded, %d failed, %d cancelled."
+
+msgid "Queue completed: %d succeeded, %d failed, %d cancelled."
+msgstr "Queue completed: %d succeeded, %d failed, %d cancelled."
+
 msgid "Queue completed: %d succeeded, %d failed."
 msgstr "Queue completed: %d succeeded, %d failed."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Queue completed: %d succeeded."
 
-msgid "Queue is running. Please wait."
-msgstr "Queue is running. Please wait."
+msgid "Cancel this"
+msgstr "Cancel this"
+
+msgid "Cancel all"
+msgstr "Cancel all"
+
+msgid "Cancelling..."
+msgstr "Cancelling..."
+
+msgid "Cancelling the queue..."
+msgstr "Cancelling the queue..."
+
+msgid "Finishing before it stops..."
+msgstr "Finishing before it stops..."
+
+msgid "Finishing this, then stopping the queue..."
+msgstr "Finishing this, then stopping the queue..."
+
+msgid "Downloading · %s"
+msgstr "Downloading · %s"
+
+msgid "Downloading · %s of %s"
+msgstr "Downloading · %s of %s"
+
+msgid "%d KB"
+msgstr "%d KB"
+
+msgid "%.1f MB"
+msgstr "%.1f MB"
+
+msgid "Installing..."
+msgstr "Installing..."
+
+msgid "Please wait..."
+msgstr "Please wait..."
+
+msgid "Waiting for the book to close..."
+msgstr "Waiting for the book to close..."
+
+msgid "%s is already in progress."
+msgstr "%s is already in progress."
+
+msgid "%s is being changed. Try again when it finishes."
+msgstr "%s is being changed. Try again when it finishes."
+
+msgid "Cancelled."
+msgstr "Cancelled."
+
+msgid "%s was cancelled."
+msgstr "%s was cancelled."
+
+msgid "Cancelled actions are still in the queue."
+msgstr "Cancelled actions are still in the queue."
 
 msgid "Queued"
 msgstr "Queued"
@@ -725,6 +788,9 @@ msgstr "Refresh"
 
 msgid "Refresh failed"
 msgstr "Refresh failed"
+
+msgid "Timed out waiting for the repository refresh."
+msgstr "Timed out waiting for the repository refresh."
 
 msgid "Refreshing repositories..."
 msgstr "Refreshing repositories..."
@@ -890,6 +956,9 @@ msgstr "Submit"
 
 msgid "Submitting report…"
 msgstr "Submitting report…"
+
+msgid "The updater exited without returning a result. Check the debug log for details."
+msgstr "The updater exited without returning a result. Check the debug log for details."
 
 msgid "The selected ZenPM version is not available for this platform."
 msgstr "The selected ZenPM version is not available for this platform."
@@ -1097,3 +1166,15 @@ msgstr "Choose an icon pack to use now:"
 
 msgid "Could not activate icon pack: "
 msgstr "Could not activate icon pack: "
+
+msgid "Wait for the current action to finish."
+msgstr "Wait for the current action to finish."
+
+msgid "KOReader will restart when the queue finishes."
+msgstr "KOReader will restart when the queue finishes."
+
+msgid "Packages are still being installed. Exit anyway? Unfinished actions will stop."
+msgstr "Packages are still being installed. Exit anyway? Unfinished actions will stop."
+
+msgid "Exit"
+msgstr "Exit"

@@ -2,6 +2,7 @@ package repo
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/hex"
@@ -15,11 +16,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/cabundle"
@@ -296,8 +299,12 @@ func (e *CatalogEntry) ensurePluginModule() {
 			module := strings.TrimSuffix(asset, ".koplugin")
 			version := strings.TrimPrefix(strings.TrimSpace(e.Version), "v")
 			if version != "" {
-				module = strings.TrimSuffix(module, "-v"+version)
-				module = strings.TrimSuffix(module, "-"+version)
+				for _, separator := range []string{"-v", "_v", "-", "_"} {
+					if trimmed := strings.TrimSuffix(module, separator+version); trimmed != module {
+						module = trimmed
+						break
+					}
+				}
 			}
 			e.PluginModule = module
 			return
@@ -517,7 +524,10 @@ func FetchCatalog(repoName, repoURL string, priority int, cacheDir string) ([]*C
 	}
 
 	// Try ZenPM manifest.json first.
-	manifestURL := joinURL(repoURL, "manifest.json")
+	manifestURL, err := repoMetadataURL(repoURL, "manifest.json")
+	if err != nil {
+		return nil, err
+	}
 	log.Infof("Fetching %s", manifestURL)
 	data, err := fetchBytes(manifestURL)
 	if err != nil {
@@ -989,7 +999,10 @@ func resolveURLList(base string, values []string) []string {
 
 // fetchKindleForgeCatalog fetches registry.json from the repo URL.
 func fetchKindleForgeCatalog(repoName, repoURL string, priority int, cacheDir string) ([]*CatalogEntry, error) {
-	regURL := joinURL(repoURL, "registry.json")
+	regURL, err := repoMetadataURL(repoURL, "registry.json")
+	if err != nil {
+		return nil, err
+	}
 	log.Infof("Fetching registry for repo %s: %s", repoName, regURL)
 	data, err := fetchBytes(regURL)
 	if err != nil {
@@ -1097,21 +1110,108 @@ func FetchBytes(url string) ([]byte, error) {
 	return fetchBytesWithTimeout(url, packageFetchTimeout)
 }
 
+// DownloadProgress receives how many bytes of a download have been written
+// and its expected size, which is -1 when the server did not give one. A
+// retry starts the count again from zero.
+type DownloadProgress func(done, total int64)
+
+type downloadProgressKey struct{}
+
+// WithDownloadProgress returns a context under which FetchToFileContext
+// reports each download's progress to progress.
+func WithDownloadProgress(ctx context.Context, progress DownloadProgress) context.Context {
+	return context.WithValue(ctx, downloadProgressKey{}, progress)
+}
+
+func downloadProgressFrom(ctx context.Context) DownloadProgress {
+	progress, _ := ctx.Value(downloadProgressKey{}).(DownloadProgress)
+	return progress
+}
+
+// progressWriter counts the bytes written through it.
+type progressWriter struct {
+	w        io.Writer
+	progress DownloadProgress
+	done     int64
+	total    int64
+}
+
+// newProgressWriter wraps w when ctx carries a DownloadProgress.
+func newProgressWriter(ctx context.Context, w io.Writer) io.Writer {
+	progress := downloadProgressFrom(ctx)
+	if progress == nil {
+		return w
+	}
+	progress(0, -1)
+	return &progressWriter{w: w, progress: progress, total: -1}
+}
+
+func (p *progressWriter) Write(data []byte) (int, error) {
+	n, err := p.w.Write(data)
+	p.done += int64(n)
+	p.progress(p.done, p.total)
+	return n, err
+}
+
+// setTotal records the size announced before the body is copied.
+func (p *progressWriter) setTotal(total int64) {
+	if total < 0 {
+		total = -1
+	}
+	p.total = total
+	p.progress(p.done, p.total)
+}
+
 // FetchToFile streams a package asset into file without holding it in memory.
 func FetchToFile(rawURL string, file *os.File) error {
+	return FetchToFileContext(context.Background(), rawURL, file)
+}
+
+// FetchToFileContext is FetchToFile that stops when ctx is cancelled: the
+// request is aborted, no retry is made, and ctx's error is returned unwrapped.
+func FetchToFileContext(ctx context.Context, rawURL string, file *os.File) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if strings.HasPrefix(rawURL, "file://") {
 		source, err := os.Open(strings.TrimPrefix(rawURL, "file://"))
 		if err != nil {
 			return err
 		}
 		defer source.Close()
-		_, err = io.Copy(file, source)
-		return err
+		dst := newProgressWriter(ctx, file)
+		if counter, ok := dst.(*progressWriter); ok {
+			if info, err := source.Stat(); err == nil {
+				counter.setTotal(info.Size())
+			}
+		}
+		buf := make([]byte, 32*1024)
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n, readErr := source.Read(buf)
+			if n > 0 {
+				if _, err := dst.Write(buf[:n]); err != nil {
+					return err
+				}
+			}
+			if readErr == io.EOF {
+				return ctx.Err()
+			}
+			if readErr != nil {
+				return readErr
+			}
+		}
 	}
 	client, err := fetchClient(rawURL, packageFetchTimeout)
 	if err != nil {
 		return err
 	}
+	return fetchToFileHTTP(ctx, rawURL, file, client)
+}
+
+func fetchToFileHTTP(ctx context.Context, rawURL string, file *os.File, client *http.Client) error {
 	for attempt := 1; attempt <= packageDownloadAttempts; attempt++ {
 		if err := file.Truncate(0); err != nil {
 			return err
@@ -1119,16 +1219,25 @@ func FetchToFile(rawURL string, file *os.File) error {
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		retry, err := fetchHTTPOnce(rawURL, client, file)
+		retry, err := fetchHTTPOnceContext(ctx, rawURL, client, newProgressWriter(ctx, file))
 		if err == nil {
 			return nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		err = addDNSHint(addTLSClockHint(err, time.Now()))
 		if !retry || attempt == packageDownloadAttempts {
 			return err
 		}
 		log.Warnf("Package fetch attempt %d/%d failed; retrying: %v", attempt, packageDownloadAttempts, err)
-		time.Sleep(max(time.Duration(attempt)*packageDownloadRetryDelay, retryAfter(err)))
+		wait := time.NewTimer(max(time.Duration(attempt)*packageDownloadRetryDelay, retryAfter(err)))
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return ctx.Err()
+		case <-wait.C:
+		}
 	}
 	return nil
 }
@@ -1138,6 +1247,13 @@ func fetchBytes(url string) ([]byte, error) {
 }
 
 func fetchBytesWithTimeout(rawURL string, timeout time.Duration, query ...string) ([]byte, error) {
+	return fetchBytesContext(context.Background(), rawURL, timeout, query...)
+}
+
+func fetchBytesContext(ctx context.Context, rawURL string, timeout time.Duration, query ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.HasPrefix(rawURL, "file://") {
 		return os.ReadFile(strings.TrimPrefix(rawURL, "file://"))
 	}
@@ -1145,83 +1261,163 @@ func fetchBytesWithTimeout(rawURL string, timeout time.Duration, query ...string
 	if err != nil {
 		return nil, err
 	}
-	return fetchHTTPBytes(rawURL, client, packageFetchAttempts, query...)
+	return fetchHTTPBytesContext(ctx, rawURL, client, packageFetchAttempts, query...)
 }
 
+// Keep a separate connection pool for public requests. A proxy would resolve
+// the destination itself, beyond the reach of the dialer's address check.
+var publicRepoTransport = sync.OnceValue(func() *http.Transport {
+	transport := cabundle.Client(repositoryFetchTimeout).Transport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			// Control runs after DNS resolution, before each actual connect.
+			host, _, err := net.SplitHostPort(address)
+			if err != nil || !publicRepoIP(net.ParseIP(host)) {
+				return fmt.Errorf("refusing non-public repository address %q", address)
+			}
+			return nil
+		},
+	}
+	transport.DialContext = dialer.DialContext
+	return transport
+})
+
 func fetchClient(rawURL string, timeout time.Duration) (*http.Client, error) {
+	target, err := parseRepoHTTPURL(rawURL, true)
+	if err != nil {
+		return nil, err
+	}
 	client := cabundle.Client(timeout)
-	if target, err := url.Parse(rawURL); err == nil && publicRepoHost(target.Hostname()) {
-		if err := ValidatePublicRepoURL(rawURL); err != nil {
-			return nil, err
-		}
+	if localRepoURL(target) {
 		client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
+			if len(via) >= 10 || request.URL.Scheme != target.Scheme || request.URL.Host != target.Host || request.URL.User != nil {
+				return fmt.Errorf("refusing local repository redirect")
 			}
-			if via[0].URL.Scheme == "https" && request.URL.Scheme != "https" {
-				return fmt.Errorf("refusing HTTPS downgrade")
-			}
-			return ValidatePublicRepoURL(request.URL.String())
+			return nil
 		}
+		return client, nil
+	}
+	client.Transport = publicRepoTransport()
+	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		if via[len(via)-1].URL.Scheme == "https" && request.URL.Scheme != "https" {
+			return fmt.Errorf("refusing HTTPS downgrade")
+		}
+		return ValidatePublicRepoURL(request.URL.String())
 	}
 	return client, nil
 }
 
-// ValidatePublicRepoURL guards the browser-facing repository API. Local file
-// and loopback repositories are still available to explicit on-device setups.
-func ValidatePublicRepoURL(rawURL string) error {
-	target, err := url.Parse(rawURL)
-	if err != nil || target == nil || (target.Scheme != "http" && target.Scheme != "https") ||
-		target.User != nil || target.Fragment != "" || !publicRepoHost(target.Hostname()) {
-		return fmt.Errorf("repository URL must be a public HTTP(S) address")
+// ParsePublicRepoURL is the boundary for browser-provided repository URLs.
+// This excludes the development repository even in a local build.
+func ParsePublicRepoURL(rawURL string) (*url.URL, error) {
+	return parseRepoHTTPURL(rawURL, false)
+}
+
+func localRepoURL(target *url.URL) bool {
+	// httptest servers use ephemeral ports on numeric loopback addresses.
+	if testing.Testing() && net.ParseIP(target.Hostname()).IsLoopback() {
+		return true
 	}
-	return nil
+	// Only build.sh --dev --local sets this link-time default. Runtime
+	// configuration and saved repository URLs cannot enable local requests.
+	return state.DefaultZenLabsRepoURL == "http://localhost:8000" &&
+		target.Scheme == "http" && target.Host == "localhost:8000"
+}
+
+// Require an explicit HTTP(S) origin with nonempty host labels or a bracketed
+// IP literal. Leave paths and queries to net/url so signed URLs stay intact.
+// URL.String percent-encodes non-ASCII hostnames when a URL is saved.
+const (
+	repoHostLabel = `[\pL\pM\pN_%-]+`
+	repoHostName  = repoHostLabel + `(?:\.` + repoHostLabel + `)*\.?`
+)
+
+var repoHTTPOrigin = regexp.MustCompile(`(?i)^https?://(?:` + repoHostName + `|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:[/?]|$)`)
+var errInvalidRepoURL = errors.New("repository URL must be a public HTTP(S) address")
+
+func parseRepoHTTPURL(rawURL string, allowLocalRepo bool) (*url.URL, error) {
+	if !repoHTTPOrigin.MatchString(rawURL) {
+		return nil, errInvalidRepoURL
+	}
+	target, err := url.Parse(rawURL)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") ||
+		target.User != nil || target.Fragment != "" ||
+		!(publicRepoHost(target.Hostname()) || allowLocalRepo && localRepoURL(target)) {
+		return nil, errInvalidRepoURL
+	}
+	if port := target.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return nil, fmt.Errorf("repository URL port must be between 1 and 65535")
+		}
+	}
+	return target, nil
+}
+
+func ValidatePublicRepoURL(rawURL string) error {
+	_, err := ParsePublicRepoURL(rawURL)
+	return err
 }
 
 func publicRepoHost(host string) bool {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+	if host == "" || strings.Contains(host, "%") || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return false
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		return publicRepoIP(ip)
 	}
-	return true
+	// Reject malformed literals and single-label names resolved by local search domains.
+	return !strings.Contains(host, ":") && strings.Contains(host, ".") && strings.Trim(host, "0123456789.") != ""
 }
 
 func publicRepoIP(ip net.IP) bool {
-	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64 {
-		return false // Carrier-grade NAT addresses can reach device-local services.
+	if v4 := ip.To4(); v4 != nil {
+		// Exclude this network, carrier-grade NAT and reserved addresses.
+		if v4[0] == 0 || (v4[0] == 100 && v4[1]&0xc0 == 64) || v4[0] >= 240 {
+			return false
+		}
 	}
 	return ip.IsGlobalUnicast() && !ip.IsPrivate()
 }
 
 func fetchHTTPBytes(url string, client *http.Client, attempts int, query ...string) ([]byte, error) {
+	return fetchHTTPBytesContext(context.Background(), url, client, attempts, query...)
+}
+
+func fetchHTTPBytesContext(ctx context.Context, url string, client *http.Client, attempts int, query ...string) ([]byte, error) {
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		data, retry, err := fetchHTTPBytesOnce(url, client, query...)
+		var data bytes.Buffer
+		retry, err := fetchHTTPOnceContext(ctx, url, client, &data, query...)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
-			return data, nil
+			return data.Bytes(), nil
 		}
 		lastErr = addDNSHint(addTLSClockHint(err, time.Now()))
 		if !retry || attempt == attempts {
 			return nil, lastErr
 		}
 		log.Warnf("Package fetch attempt %d/%d failed; retrying: %v", attempt, attempts, lastErr)
-		time.Sleep(max(time.Duration(attempt)*packageFetchRetryDelay, retryAfter(lastErr)))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(max(time.Duration(attempt)*packageFetchRetryDelay, retryAfter(lastErr))):
+		}
 	}
 	return nil, lastErr
 }
 
-func fetchHTTPBytesOnce(url string, client *http.Client, query ...string) ([]byte, bool, error) {
-	var data bytes.Buffer
-	retry, err := fetchHTTPOnce(url, client, &data, query...)
-	return data.Bytes(), retry, err
-}
-
-func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...string) (bool, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+func fetchHTTPOnceContext(ctx context.Context, url string, client *http.Client, dst io.Writer, query ...string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return false, err
 	}
@@ -1238,6 +1434,9 @@ func fetchHTTPOnce(url string, client *http.Client, dst io.Writer, query ...stri
 		resp.Body.Close()
 		log.Warn(err.Error())
 		return retryableStatus(resp.StatusCode, retryAfter(err)), err
+	}
+	if counter, ok := dst.(*progressWriter); ok {
+		counter.setTotal(resp.ContentLength)
 	}
 	_, err = io.Copy(dst, resp.Body)
 	resp.Body.Close()
@@ -1298,6 +1497,19 @@ func addDNSHint(err error) error {
 		return err
 	}
 	return fmt.Errorf("could not look up %s; check the network connection and DNS settings, then try again: %w", dnsErr.Name, err)
+}
+
+// Verification and refresh must request the same path, even when the
+// repository URL carries a query. Local file URLs use literal filesystem paths.
+func repoMetadataURL(base, filename string) (string, error) {
+	if strings.HasPrefix(base, "file://") {
+		return joinURL(base, filename), nil
+	}
+	target, err := parseRepoHTTPURL(base, true)
+	if err != nil {
+		return "", err
+	}
+	return target.JoinPath(filename).String(), nil
 }
 
 func joinURL(base, path string) string {
@@ -1374,8 +1586,14 @@ func VerifyRepoSignature(repoURL string) (string, error) {
 		return "warn-unsigned", fmt.Errorf("no public key configured")
 	}
 
-	manifestURL := joinURL(repoURL, "manifest.json")
-	sigURL := joinURL(repoURL, "manifest.json.sig")
+	manifestURL, err := repoMetadataURL(repoURL, "manifest.json")
+	if err != nil {
+		return "warn-unsigned", err
+	}
+	sigURL, err := repoMetadataURL(repoURL, "manifest.json.sig")
+	if err != nil {
+		return "warn-unsigned", err
+	}
 
 	manifestData, err := fetchBytes(manifestURL)
 	if err != nil {

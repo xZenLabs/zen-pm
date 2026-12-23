@@ -90,9 +90,6 @@ msgstr "Intotdeauna ignora"
 msgid "Always manually pick version"
 msgstr "Alegeți întotdeauna manual versiunea"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "O altă operație este în curs. Așteptați."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Sigur doriți să curățați coada?"
 
@@ -597,6 +594,12 @@ msgstr "Nu există README disponibil."
 msgid "No release notes available."
 msgstr "Nu sunt disponibile note de lansare."
 
+msgid "Could not load the README."
+msgstr "Nu s-a putut încărca README."
+
+msgid "Could not load the release notes."
+msgstr "Nu s-au putut încărca notele de lansare."
+
 msgid "No repositories configured."
 msgstr "Nu există depozite configurate."
 
@@ -683,9 +686,6 @@ msgstr "Coada finalizată: %d a reușit, %d a eșuat."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Coada finalizată: %d a reușit."
-
-msgid "Queue is running. Please wait."
-msgstr "Coada rulează. Va rugam asteptati."
 
 msgid "Queued"
 msgstr "În coadă"

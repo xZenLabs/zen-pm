@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -76,6 +77,13 @@ func decodesAs[T any](data []byte) bool {
 // unless it is older than readerBackdropCacheMaxAge. A new response is kept
 // only if valid, the endpoint's own check of its body, accepts it.
 func readerBackdropGet(cacheDir, apiURL, query string, valid func([]byte) bool) ([]byte, error) {
+	return readerBackdropGetContext(context.Background(), cacheDir, apiURL, query, valid)
+}
+
+func readerBackdropGetContext(ctx context.Context, cacheDir, apiURL, query string, valid func([]byte) bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	dir := filepath.Join(cacheDir, "readerbackdrop")
 	sum := sha256.Sum256([]byte(apiURL + "?" + query))
 	bodyPath := filepath.Join(dir, hex.EncodeToString(sum[:16])+".json")
@@ -103,7 +111,10 @@ func readerBackdropGet(cacheDir, apiURL, query string, valid func([]byte) bool) 
 		return nil, &RateLimitedError{Source: "ReaderBackdrop", Until: until}
 	}
 
-	body, newETag, notModified, err := readerBackdropRequest(apiURL, query, etag)
+	body, newETag, notModified, err := readerBackdropRequest(ctx, apiURL, query, etag)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	// The request can take seconds: a wait the site asks for starts now.
 	now = time.Now()
 	if limited := noteReaderBackdropLimit(retryPath, err, step, now); limited != nil {
@@ -222,10 +233,16 @@ func (m *Manager) GuardReaderBackdrop(request func() error) error {
 // FetchPackageFile downloads a package asset into file. A ReaderBackdrop image
 // goes through GuardReaderBackdrop.
 func (m *Manager) FetchPackageFile(entry *CatalogEntry, rawURL string, file *os.File) error {
+	return m.FetchPackageFileContext(context.Background(), entry, rawURL, file)
+}
+
+// FetchPackageFileContext is FetchPackageFile that stops downloading when ctx
+// is cancelled.
+func (m *Manager) FetchPackageFileContext(ctx context.Context, entry *CatalogEntry, rawURL string, file *os.File) error {
 	if entry == nil || !IsReaderBackdropRepo(entry.Repo, "") {
-		return FetchToFile(rawURL, file)
+		return FetchToFileContext(ctx, rawURL, file)
 	}
-	imageURL, err := m.readerBackdropImageURL(rawURL)
+	imageURL, err := m.readerBackdropImageURL(ctx, rawURL)
 	if err != nil {
 		return err
 	}
@@ -233,19 +250,22 @@ func (m *Manager) FetchPackageFile(entry *CatalogEntry, rawURL string, file *os.
 	if !strings.HasPrefix(imageURL, "https://") && !strings.HasPrefix(imageURL, "http://") {
 		return fmt.Errorf("invalid ReaderBackdrop image URL %q", imageURL)
 	}
-	return m.GuardReaderBackdrop(func() error { return FetchToFile(imageURL, file) })
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.GuardReaderBackdrop(func() error { return FetchToFileContext(ctx, imageURL, file) })
 }
 
 // readerBackdropImageURL returns where to download an image. Catalog entries
 // saved before the Open API name a website endpoint, <site>/api/images/<id>/download,
 // that is closed to apps: the API is asked for the address of those.
-func (m *Manager) readerBackdropImageURL(rawURL string) (string, error) {
+func (m *Manager) readerBackdropImageURL(ctx context.Context, rawURL string) (string, error) {
 	site, rest, _ := strings.Cut(rawURL, "/api/images/")
 	id, legacy := strings.CutSuffix(rest, "/download")
 	if !legacy {
 		return rawURL, nil
 	}
-	data, err := readerBackdropGet(m.st.CacheDir, joinURL(site, readerBackdropAPIPath+"images/"+id), "", decodesAs[readerBackdropImage])
+	data, err := readerBackdropGetContext(ctx, m.st.CacheDir, joinURL(site, readerBackdropAPIPath+"images/"+id), "", decodesAs[readerBackdropImage])
 	if err != nil {
 		return "", err
 	}
@@ -258,24 +278,28 @@ func (m *Manager) readerBackdropImageURL(rawURL string) (string, error) {
 
 // readerBackdropRequest asks once: a failing site is not asked again at once.
 // Only a dropped connection or timeout gets a second try.
-func readerBackdropRequest(apiURL, query, etag string) (body []byte, newETag string, notModified bool, err error) {
+func readerBackdropRequest(ctx context.Context, apiURL, query, etag string) (body []byte, newETag string, notModified bool, err error) {
 	client, err := fetchClient(apiURL, repositoryFetchTimeout)
 	if err != nil {
 		return nil, "", false, err
 	}
 	for attempt := 1; ; attempt++ {
-		body, newETag, notModified, err = readerBackdropRequestOnce(client, apiURL, query, etag)
+		body, newETag, notModified, err = readerBackdropRequestOnce(ctx, client, apiURL, query, etag)
 		var status *httpdiag.StatusError
 		if err == nil || errors.As(err, &status) || !retryableFetchError(err) || attempt == packageFetchAttempts {
 			return body, newETag, notModified, err
 		}
 		log.Warnf("ReaderBackdrop request attempt %d/%d failed; retrying: %v", attempt, packageFetchAttempts, err)
-		time.Sleep(time.Duration(attempt) * packageFetchRetryDelay)
+		select {
+		case <-ctx.Done():
+			return nil, "", false, ctx.Err()
+		case <-time.After(time.Duration(attempt) * packageFetchRetryDelay):
+		}
 	}
 }
 
-func readerBackdropRequestOnce(client *http.Client, apiURL, query, etag string) ([]byte, string, bool, error) {
-	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
+func readerBackdropRequestOnce(ctx context.Context, client *http.Client, apiURL, query, etag string) ([]byte, string, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, "", false, err
 	}

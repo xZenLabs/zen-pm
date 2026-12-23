@@ -9,7 +9,8 @@ local Constants = require("zenpm_constants")
 local ok_https, https = pcall(require, "ssl.https")
 local ok_socketutil, socketutil = pcall(require, "socketutil")
 local ok_logger, logger = pcall(require, "logger")
-local ok_android = pcall(require, "android")
+-- Only KOReader's Android device loads it: a require elsewhere is a slow failed search.
+local ok_android = package.loaded["android"] ~= nil
 
 local Client = {}
 local UI_BLOCK_TIMEOUT_SECONDS = ok_android and 10 or 1
@@ -161,11 +162,14 @@ function Client:request(method, path, body, timeout)
                 timeout and timeout.total or UI_TOTAL_TIMEOUT_SECONDS)
         end
 
-        code, resp_headers, status = socket.skip(1, requester.request(request))
+        local called, result, request_code
+        called, result, request_code, resp_headers, status = pcall(requester.request, request)
 
         if ok_socketutil then
             socketutil:reset_timeout()
         end
+        if not called then request_code = result end
+        code = request_code
         text = table.concat(sink)
     end
 
@@ -404,8 +408,27 @@ function Client:package_action(id, action, asset, release, direct_github)
     return self:request("POST", path, nil)
 end
 
+function Client:check_zenpm_update(target, beta)
+    local path = "/koreader/update/check?target=" .. url_encode(target)
+    if beta then path = path .. "&beta=1" end
+    return self:request("POST", path, nil)
+end
+
+function Client:download_zenpm_update(target, current, release, beta)
+    local path = "/koreader/update?target=" .. url_encode(target) .. "&current=" .. url_encode(current)
+    if release then path = path .. "&release=" .. url_encode(release) end
+    if beta then path = path .. "&beta=1" end
+    return self:request("POST", path, nil)
+end
+
 function Client:package_operation(id, timeout)
     return self:request("GET", "/package-operations/" .. url_encode(id), nil, timeout)
+end
+
+-- Asks the backend to stop an operation. It stops at once while downloading;
+-- a step that is changing files finishes first (the reply reports applying).
+function Client:cancel_package_operation(id)
+    return self:request("POST", "/package-operations/" .. url_encode(id) .. "/cancel", nil)
 end
 
 function Client:set_package_updates_ignored(id, ignored, ignored_version)
@@ -426,8 +449,22 @@ function Client:get_package_assets(id)
     return self:request("GET", "/packages/" .. url_encode(id) .. "/assets", nil)
 end
 
+-- A README or release notes come from another website. When it cannot be
+-- fetched, the backend says why in a sentence, and gives the HTTP status the
+-- website answered, if any: return those, not its own HTTP 502.
+local function content_error(ok, data, code, headers, body)
+    if not ok then
+        local decoded, details = pcall(JSON.decode, body or "")
+        if decoded and type(details) == "table" and type(details.error) == "string" and details.error ~= "" then
+            data = details.error
+            code = tonumber(details.status)
+        end
+    end
+    return ok, data, code, headers
+end
+
 function Client:get_package_readme(id)
-    return self:request("GET", "/packages/" .. url_encode(id) .. "/readme", nil, PACKAGE_README_TIMEOUT)
+    return content_error(self:request("GET", "/packages/" .. url_encode(id) .. "/readme", nil, PACKAGE_README_TIMEOUT))
 end
 
 function Client:get_package_release_notes(id, prerelease)
@@ -435,7 +472,7 @@ function Client:get_package_release_notes(id, prerelease)
     if prerelease then
         path = path .. "?prerelease=1"
     end
-    return self:request("GET", path, nil, PACKAGE_RELEASES_TIMEOUT)
+    return content_error(self:request("GET", path, nil, PACKAGE_RELEASES_TIMEOUT))
 end
 
 function Client:get_package_releases(id, direct_github)

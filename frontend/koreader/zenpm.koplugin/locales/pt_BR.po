@@ -90,9 +90,6 @@ msgstr "Sempre ignore"
 msgid "Always manually pick version"
 msgstr "Sempre escolha a versão manualmente"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Outra operação está em andamento. Aguarde."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Tem certeza de que deseja limpar a fila?"
 
@@ -597,6 +594,12 @@ msgstr "Nenhum README disponível."
 msgid "No release notes available."
 msgstr "Nenhuma nota de lançamento disponível."
 
+msgid "Could not load the README."
+msgstr "Não foi possível carregar o README."
+
+msgid "Could not load the release notes."
+msgstr "Não foi possível carregar as notas de lançamento."
+
 msgid "No repositories configured."
 msgstr "Nenhum repositório configurado."
 
@@ -683,9 +686,6 @@ msgstr "Fila concluída: %d bem-sucedido, %d falhou."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Fila concluída: %d bem-sucedido."
-
-msgid "Queue is running. Please wait."
-msgstr "A fila está em execução. Por favor, aguarde."
 
 msgid "Queued"
 msgstr "Na fila"

@@ -90,9 +90,6 @@ msgstr "Immer ignorieren"
 msgid "Always manually pick version"
 msgstr "Wählen Sie die Version immer manuell aus"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Eine weitere Operation ist im Gange. Bitte warten."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Sind Sie sicher, dass Sie die Warteschlange löschen möchten?"
 
@@ -597,6 +594,12 @@ msgstr "Keine README-Datei verfügbar."
 msgid "No release notes available."
 msgstr "Keine Versionshinweise verfügbar."
 
+msgid "Could not load the README."
+msgstr "README konnte nicht geladen werden."
+
+msgid "Could not load the release notes."
+msgstr "Versionshinweise konnten nicht geladen werden."
+
 msgid "No repositories configured."
 msgstr "Keine Repositorys konfiguriert."
 
@@ -683,9 +686,6 @@ msgstr "Warteschlange abgeschlossen: %d erfolgreich, %d fehlgeschlagen."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Warteschlange abgeschlossen: %d erfolgreich."
-
-msgid "Queue is running. Please wait."
-msgstr "Die Warteschlange läuft. Bitte warten."
 
 msgid "Queued"
 msgstr "In der Warteschlange"

@@ -204,6 +204,24 @@ func TestScanKOReaderPluginsKeepsKnownInstalledVersionWhenMetadataHasNone(t *tes
 	}
 }
 
+func TestScanKOReaderPluginsTracksZenPMRebuild(t *testing.T) {
+	manager, st, plugins := newKOReaderScanner(t, []state.CatalogEntry{{
+		ID: "zenpm", Name: "ZenPM", Repo: "ZenLabs", Platforms: []string{"koreader"}, PluginModule: "zenpm",
+	}})
+	path := writeKOReaderPlugin(t, plugins, "zenpm", `return { version = "1.7.6" }`)
+	for _, version := range []string{"1.7.6", "1.7.4", "1.7.5"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "VERSION"), []byte(version+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.ScanKOReaderPlugins(nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, got := st.IsInstalled("zenpm"); got != version {
+			t.Fatalf("installed ZenPM = %q, want %q", got, version)
+		}
+	}
+}
+
 func TestScanKOReaderPluginsKeepsHigherTrackedReleaseWhenMetadataLags(t *testing.T) {
 	manager, st, plugins := newKOReaderScanner(t, []state.CatalogEntry{{
 		ID: "reader", Name: "Reader", Repo: "ZenLabs", Platforms: []string{"koreader"}, PluginModule: "reader",
@@ -638,4 +656,35 @@ func writeKOReaderPlugin(t *testing.T, plugins, name, meta string) string {
 		t.Fatal(err)
 	}
 	return metaPath
+}
+
+func TestPluginVersionStaysInsidePluginDirectory(t *testing.T) {
+	plugins, outside := t.TempDir(), t.TempDir()
+	name := "zenpm.koplugin"
+	plugin := filepath.Join(plugins, name)
+	if err := os.Mkdir(plugin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range map[string]string{
+		"VERSION":         "9.9.9",
+		"_meta.lua":       `return { version = "9.9.9" }`,
+		"BUILD_INFO.json": `{"version":"9.9.9"}`,
+	} {
+		target := filepath.Join(outside, file)
+		if err := os.WriteFile(target, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(plugin, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := koreaderPluginVersion(plugins, name); err != nil || got != "0.0.0" {
+		t.Fatalf("version from linked metadata = %q, %v", got, err)
+	}
+	if err := os.Symlink(outside, filepath.Join(plugins, "linked.koplugin")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := koreaderPluginVersion(plugins, "linked.koplugin"); err == nil {
+		t.Fatalf("read version %q from outside plugin directory", got)
+	}
 }

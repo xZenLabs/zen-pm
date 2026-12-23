@@ -90,9 +90,6 @@ msgstr "Ignora sempre"
 msgid "Always manually pick version"
 msgstr "Scegli sempre manualmente la versione"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Un altra operazione e in corso. Attendi."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Sei sicuro di voler cancellare la coda?"
 
@@ -597,6 +594,12 @@ msgstr "Nessun README disponibile."
 msgid "No release notes available."
 msgstr "Nessuna nota di rilascio disponibile."
 
+msgid "Could not load the README."
+msgstr "Impossibile caricare il README."
+
+msgid "Could not load the release notes."
+msgstr "Impossibile caricare le note di rilascio."
+
 msgid "No repositories configured."
 msgstr "Nessun repository configurato."
 
@@ -683,9 +686,6 @@ msgstr "Coda completata: %d riuscito, %d fallito."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Coda completata: %d riuscita."
-
-msgid "Queue is running. Please wait."
-msgstr "La coda è in esecuzione. Attendere prego."
 
 msgid "Queued"
 msgstr "In coda"

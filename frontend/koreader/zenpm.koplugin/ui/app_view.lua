@@ -611,6 +611,38 @@ function AppView:onClose()
     return true
 end
 
+function AppView:_draw_progress_banner(bb, x, y, w, h, progress)
+    self._progress_banner_rect = { x = x, y = y, w = w, h = h, cancellable = progress.cancellable }
+    Nav.draw_progress_banner(self, bb, x, y, w, h, progress)
+end
+
+local function view_on_top(view)
+    if type(UIManager.getTopmostVisibleWidget) == "function" then
+        local ok, top = pcall(UIManager.getTopmostVisibleWidget, UIManager)
+        if ok then return top == view end
+    end
+    local stack = UIManager._window_stack
+    local top = type(stack) == "table" and stack[#stack]
+    return top ~= nil and top.widget == view
+end
+
+-- Redraws only the progress banner, straight onto the screen like a
+-- scrollbar drag, so the page and its images are not redrawn on each step.
+-- A dialog over the view is left alone: the view is drawn again, banner
+-- included, when it closes.
+function AppView:repaint_progress_banner()
+    local rect = self._progress_banner_rect
+    local progress = self.app:package_progress_view()
+    if not rect or not progress or rect.cancellable ~= progress.cancellable then
+        -- The banner, or its cancel button and the hitbox under it, appears
+        -- or goes, or the banner was not drawn yet: lay out again.
+        return self:refresh()
+    end
+    if not view_on_top(self) then return end
+    Nav.draw_progress_banner(self, Screen.bb, rect.x, rect.y, rect.w, rect.h, progress, true)
+    UIManager:setDirty(nil, "ui", Geom:new(rect))
+end
+
 function AppView:paintTo(bb, x, y)
     Theme.update_accent()
     self._readme_visible_images = {}
@@ -647,15 +679,24 @@ function AppView:paintTo(bb, x, y)
     end
     content_top = Header.draw(self, bb, x, content_top, m.screen_w)
     self.koreader_menu_zone = Geom:new{ x = x, y = y, w = m.screen_w, h = math.floor(m.screen_h * 0.07) }
+    -- The running queue's progress takes the queue banner's place. Unlike
+    -- that banner it does not cover the page: the page ends above it.
+    self._progress_banner_rect = nil
+    local progress = type(self.app.package_progress_view) == "function" and self.app:package_progress_view() or nil
+    local progress_h = progress and Nav.progress_banner_height() or 0
     if self.app.state.page == "queue" then
-        self:draw_content(bb, x, content_top, m.screen_w, y + m.screen_h - content_top)
+        local bottom = y + m.screen_h
+        self:draw_content(bb, x, content_top, m.screen_w, bottom - progress_h - content_top)
+        if progress then self:_draw_progress_banner(bb, x, bottom - progress_h, m.screen_w, progress_h, progress) end
         return
     end
     local nav_top = y + m.screen_h - m.nav_h - m.nav_bottom_margin
-    local banner_h = self.app:queue_count() > 0 and Theme.scale(56) or 0
-    local content_bottom = nav_top
+    local banner_h = not progress and self.app:queue_count() > 0 and Theme.scale(56) or 0
+    local content_bottom = nav_top - progress_h
     self:draw_content(bb, x, content_top, m.screen_w, content_bottom - content_top)
-    if banner_h > 0 then
+    if progress then
+        self:_draw_progress_banner(bb, x, nav_top - progress_h, m.screen_w, progress_h, progress)
+    elseif banner_h > 0 then
         Nav.draw_queue_banner(self, bb, x, nav_top - banner_h, m.screen_w, banner_h)
     end
     Nav.draw(self, bb, x, nav_top, m.screen_w, m.nav_h)

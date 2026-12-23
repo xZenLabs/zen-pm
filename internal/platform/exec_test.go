@@ -145,3 +145,36 @@ func TestDefaultHomeMatchesKOReaderPluginParents(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptPathAndArgumentsStaySeparateFromShellOptions(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const script = "-c"
+	if err := os.WriteFile(script, []byte("printf '%s\\n' \"$@\" > result\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-x", "two words", "$HOME", "literal;value"}
+	if err := ExecuteScriptWithEnvArgsAtDir(script, nil, args, dir); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile("result"); err != nil || string(data) != strings.Join(args, "\n")+"\n" {
+		t.Fatalf("script arguments = %q, %v", data, err)
+	}
+}
+
+func TestScriptRejectsSymlinksAndDirectories(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "script.sh")
+	if err := os.WriteFile(path, []byte("exit 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.sh")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{dir, link} {
+		if err := ExecuteScript(invalid); err == nil {
+			t.Errorf("accepted %q as a script", invalid)
+		}
+	}
+}

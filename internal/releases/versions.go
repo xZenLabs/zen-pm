@@ -1,6 +1,7 @@
 package releases
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,13 @@ var versionsCache = struct {
 
 // FetchVersions retrieves a repository-generated versions.json document.
 func FetchVersions(versionsURL string) ([]Release, error) {
+	return FetchVersionsContext(context.Background(), versionsURL)
+}
+
+func FetchVersionsContext(ctx context.Context, versionsURL string) ([]Release, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(strings.TrimSpace(versionsURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("versions URL must be an HTTP(S) URL")
@@ -49,7 +57,10 @@ func FetchVersions(versionsURL string) ([]Release, error) {
 	client := cabundle.Client(15 * time.Second)
 	var lastErr error
 	for attempt := 1; attempt <= releaseRequestAttempts; attempt++ {
-		data, items, retry, err := fetchVersionsOnce(client, cacheKey)
+		data, items, retry, err := fetchVersionsOnce(ctx, client, cacheKey)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
 			if data != nil && len(data) <= versionsCacheEntryLimit {
 				cacheVersions(cacheKey, data, time.Now())
@@ -60,13 +71,17 @@ func FetchVersions(versionsURL string) ([]Release, error) {
 		if !retry || attempt == releaseRequestAttempts {
 			return nil, err
 		}
-		time.Sleep(releaseRetryDelay * time.Duration(attempt))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(releaseRetryDelay * time.Duration(attempt)):
+		}
 	}
 	return nil, lastErr
 }
 
-func fetchVersionsOnce(client *http.Client, versionsURL string) ([]byte, []Release, bool, error) {
-	req, err := http.NewRequest(http.MethodGet, versionsURL, nil)
+func fetchVersionsOnce(ctx context.Context, client *http.Client, versionsURL string) ([]byte, []Release, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, versionsURL, nil)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -161,7 +176,11 @@ func decodeVersions(data []byte) ([]Release, error) {
 
 // ResolveVersionsAsset finds an asset in a repository-generated versions file.
 func ResolveVersionsAsset(versionsURL, tag, asset string) (Release, ReleaseAsset, error) {
-	items, err := FetchVersions(versionsURL)
+	return ResolveVersionsAssetContext(context.Background(), versionsURL, tag, asset)
+}
+
+func ResolveVersionsAssetContext(ctx context.Context, versionsURL, tag, asset string) (Release, ReleaseAsset, error) {
+	items, err := FetchVersionsContext(ctx, versionsURL)
 	if err != nil {
 		return Release{}, ReleaseAsset{}, err
 	}

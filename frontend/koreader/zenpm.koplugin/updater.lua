@@ -114,24 +114,29 @@ local function semver_base(version)
     return string.format("%d.%d.%d", major, minor, patch)
 end
 
-local function release_asset_name(daemon, version)
+function Updater:target(daemon)
     if daemon:is_android() then
-        return "ZenPM-koreader-android-" .. version .. ".zip"
+        return "android"
     end
     local platform = daemon:detect_platform()
     if platform == "kindle" or platform == "kobo" or platform == "ereader" then
         if platform == "kobo" and daemon:ereader_backend_suffix() == "arm64" then
-            return "ZenPM-koreader-linux-" .. version .. ".zip"
+            return "linux"
         end
-        return "ZenPM-koreader-ereader-" .. version .. ".zip"
+        return "ereader"
     end
 
     local host_platform = daemon:host_backend_platform()
     if host_platform == "darwin" then
-        return "ZenPM-koreader-macos-" .. version .. ".zip"
+        return "macos"
     elseif host_platform == "linux" then
-        return "ZenPM-koreader-linux-" .. version .. ".zip"
+        return "linux"
     end
+end
+
+local function release_asset_name(daemon, version)
+    local target = Updater:target(daemon)
+    if target then return "ZenPM-koreader-" .. target .. "-" .. version .. ".zip" end
 end
 
 local function valid_download_url(url)
@@ -164,7 +169,7 @@ local function sha256(path)
     return ok and type(digest) == "string" and digest:lower() or nil
 end
 
-local function request(url, sink, method, token)
+local function request(url, sink, token)
     local ok_https, https = pcall(require, "ssl.https")
     local ok_ltn12, ltn12 = pcall(require, "ltn12")
     if not ok_https or not ok_ltn12 then
@@ -178,6 +183,7 @@ local function request(url, sink, method, token)
     end
     local attempts = sink and 1 or 2
     local code, status
+    local host = url:match("^https://([^/]+)")
     for attempt = 1, attempts do
         -- Legacy libc keeps old DNS servers after Wi-Fi reconnects, including
         -- in forked update workers. Reload the current resolver configuration.
@@ -188,19 +194,21 @@ local function request(url, sink, method, token)
         end)
         local response = {}
         local started_at = socket.gettime()
-        log_info("GitHub request started", method or "GET", url)
+        log_info("GitHub request started", "GET", host)
         if manages_socket_timeout then socketutil:set_timeout(10, 30) end
-        local ok, response_headers
-        ok, code, response_headers, status = https.request{
+        local called, result, request_code, response_headers, request_status = pcall(https.request, {
             url = url,
-            method = method,
+            method = "GET",
+            redirect = false,
             headers = headers,
             sink = sink or ltn12.sink.table(response),
-        }
+        })
         if manages_socket_timeout then socketutil:reset_timeout() end
+        if not called then request_code = result end
+        code, status = request_code, request_status
         local elapsed_ms = math.floor((socket.gettime() - started_at) * 1000)
-        if ok and tonumber(code) then
-            log_info("GitHub request completed", method or "GET", "HTTP", code, "after", elapsed_ms .. "ms")
+        if called and result and tonumber(code) then
+            log_info("GitHub request completed", "GET", host, "HTTP", code, "after", elapsed_ms .. "ms")
             return {
                 code = tonumber(code),
                 headers = response_headers,
@@ -208,51 +216,27 @@ local function request(url, sink, method, token)
                 status = status,
             }
         end
-        log_warn("GitHub request failed after", elapsed_ms .. "ms", code or status or "request failed")
+        log_warn("GitHub request failed", "GET", host, elapsed_ms .. "ms", code or status or "request failed")
         if attempt < attempts and socket.sleep then socket.sleep(0.1) end
     end
-    return nil, _("Could not connect to GitHub: ") .. tostring(code or status or _("request failed"))
+    local detail = code or status or _("request failed")
+    if detail == "wantread" or detail == "wantwrite" or detail == "timeout" then
+        return nil, string.format(_("Connection to %s timed out (%s)."), host, detail), true
+    end
+    return nil, _("Could not connect to GitHub: ") .. tostring(detail) .. " (" .. host .. ")"
 end
 
 local function resolve_redirect(base_url, location)
     if type(location) ~= "string" or location == "" then return nil end
-    if location:match("^https?://") then return location end
+    if location:match("^%a[%w.+-]*:") then return location end
     local scheme, host, path = base_url:match("^(https?)://([^/%?#]+)([^#]*)$")
     if not scheme or not host then return nil end
+    if location:sub(1, 2) == "//" then return scheme .. ":" .. location end
     if location:sub(1, 1) == "/" then
         return scheme .. "://" .. host .. location
     end
     local dir = (path or "/"):match("^(.*)/") or "/"
     return scheme .. "://" .. host .. dir .. "/" .. location
-end
-
-local function resolved_download_url(url)
-    local resolved = url
-    for _i = 1, 5 do
-        if not valid_download_url(resolved) then
-            log_warn("download URL failed trust validation")
-            return nil, _("GitHub supplied an untrusted download URL.")
-        end
-        local response, err = request(resolved, nil, "HEAD")
-        if not response then
-            log_warn("download URL probe failed", err)
-            return nil, err
-        end
-        if response.code ~= 301 and response.code ~= 302 and response.code ~= 307 and response.code ~= 308 then
-            if response.code ~= 200 then
-                log_warn("download URL probe returned HTTP", response.code or response.status or "?")
-                return nil, _("GitHub download returned HTTP ") .. tostring(response.code or "?")
-            end
-            return resolved
-        end
-        resolved = resolve_redirect(resolved, response.headers and response.headers.location)
-        if not resolved then
-            log_warn("download URL redirect was invalid")
-            return nil, _("GitHub supplied an invalid download redirect.")
-        end
-    end
-    log_warn("download URL exceeded redirect limit")
-    return nil, _("GitHub download redirected too many times.")
 end
 
 local function find_asset(release, daemon)
@@ -367,7 +351,7 @@ local function fetch_releases(daemon, force_refresh)
     local url = RELEASES_URL
     if force_refresh then url = url .. "&cache_bust=" .. tostring(os.time()) end
     local token = github_token(daemon)
-    local response, err = request(url, nil, nil, token)
+    local response, err = request(url, nil, token)
     local retry_context = ""
     if response and response.code == 401 and token then
         retry_context = _("Authenticated GitHub request returned HTTP 401; anonymous retry failed: ")
@@ -392,45 +376,85 @@ local function fetch_releases(daemon, force_refresh)
     return releases
 end
 
-local function download(url, path, digest)
-    local resolved, resolve_err = resolved_download_url(url)
-    if not resolved then
-        return false, resolve_err
-    end
+local function fetch_archive(url, path, on_bytes)
     local ok_ltn12, ltn12 = pcall(require, "ltn12")
     if not ok_ltn12 then
         log_warn("download support is unavailable")
         return false, _("Download support is unavailable in this KOReader build.")
     end
-    local file, err = io.open(path, "wb")
-    if not file then
-        log_warn("could not create update archive", err)
-        return false, tostring(err)
+    local redirects, retried = 0, false
+    while redirects <= 5 do
+        if not valid_download_url(url) then
+            return false, _("GitHub supplied an untrusted download URL.")
+        end
+        -- Start with an empty file on each request. Redirects can carry a body
+        -- and a timed-out download can leave part of an archive behind.
+        local file, err = io.open(path, "wb")
+        if not file then
+            log_warn("could not create update archive", err)
+            return false, tostring(err)
+        end
+        local sink = ltn12.sink.file(file)
+        if on_bytes then
+            local write, done = sink, 0
+            sink = function(chunk, write_err)
+                local ok, detail = write(chunk, write_err)
+                if chunk and ok then
+                    done = done + #chunk
+                    on_bytes(done)
+                end
+                return ok, detail
+            end
+        end
+        local response, request_err, timed_out = request(url, sink)
+        pcall(file.close, file)
+        if not response then
+            if not timed_out or retried then return false, request_err end
+            retried = true
+        elseif response.code == 200 then
+            return true
+        elseif response.code == 301 or response.code == 302 or response.code == 303
+            or response.code == 307 or response.code == 308 then
+            url = resolve_redirect(url, response.headers and response.headers.location)
+            if not url then return false, _("GitHub supplied an invalid download redirect.") end
+            redirects = redirects + 1
+        else
+            return false, _("GitHub download returned HTTP ") .. tostring(response.code)
+        end
     end
-    log_info("downloading update archive")
-    local response, request_err = request(resolved, ltn12.sink.file(file))
-    pcall(file.close, file)
-    if not response or response.code ~= 200 then
+    return false, _("GitHub download redirected too many times.")
+end
+
+local function verify_archive(path, digest)
+    if not valid_digest(digest) then
         os.remove(path)
-        log_warn("update download failed", request_err or (response and response.code) or "?")
-        return false, request_err or _("Download failed with HTTP ") .. tostring(response and response.code or "?")
+        return false, _("Could not verify the update download.")
     end
-    if valid_digest(digest) then
-        local actual = sha256(path)
-        local expected = digest:sub(#"sha256:" + 1):lower()
-        if not actual then
-            os.remove(path)
-            log_warn("update checksum could not be calculated")
-            return false, _("Could not verify the update download.")
-        end
-        if actual ~= expected then
-            os.remove(path)
-            log_warn("update checksum did not match")
-            return false, _("Downloaded update checksum did not match.")
-        end
+    local actual = sha256(path)
+    local expected = digest:sub(#"sha256:" + 1):lower()
+    if not actual then
+        os.remove(path)
+        log_warn("update checksum could not be calculated")
+        return false, _("Could not verify the update download.")
+    end
+    if actual ~= expected then
+        os.remove(path)
+        log_warn("update checksum did not match")
+        return false, _("Downloaded update checksum did not match.")
     end
     log_info("update archive downloaded and verified")
     return true
+end
+
+local function download(url, path, digest, on_bytes)
+    log_info("downloading update archive")
+    local downloaded, err = fetch_archive(url, path, on_bytes)
+    if not downloaded then
+        os.remove(path)
+        log_warn("update download failed", err)
+        return false, err
+    end
+    return verify_archive(path, digest)
 end
 
 local function unsafe_entry(path)
@@ -530,21 +554,21 @@ end
 function Updater:check(daemon, allow_prerelease, force_refresh)
     local ok, release_or_err = latest_release(daemon, allow_prerelease, force_refresh)
     if not ok then return false, release_or_err end
-    local release = release_or_err
-    local plugin_version = daemon:plugin_version()
-    local plugin_update = release and version_gt(release.tag, plugin_version)
-    local companion_version = daemon:is_android() and daemon:android_companion_version() or nil
-    local companion_update = release and companion_version and version_gt(release.tag, companion_version)
-    log_info("version comparison", "release=", release and release.tag or "", "plugin=", plugin_version,
-        "companion=", companion_version or "")
-    if not plugin_update and not companion_update then
-        log_info("already up to date", plugin_version, companion_version or "")
-        return true, "up_to_date"
-    end
-    return true, release.version
+    return self:check_version(daemon, release_or_err.version)
 end
 
-local function install_release(daemon, release)
+function Updater:check_version(daemon, version)
+    local plugin_version = daemon:plugin_version()
+    local companion_version = daemon:is_android() and daemon:android_companion_version() or nil
+    log_info("version comparison", "release=", version, "plugin=", plugin_version,
+        "companion=", companion_version or "")
+    if version_gt(version, plugin_version) or (companion_version and version_gt(version, companion_version)) then
+        return true, version
+    end
+    return true, "up_to_date"
+end
+
+local function install_release(release, archive_path, progress)
     if not release then
         return false, _("No compatible ZenPM release is available for this platform.")
     end
@@ -565,17 +589,20 @@ local function install_release(daemon, release)
     probe_file:close()
     os.remove(probe)
 
-    local zip_path = plugins_dir .. "/.zenpm-update.zip"
+    local zip_path = archive_path or plugins_dir .. "/.zenpm-update.zip"
     local stage_dir = plugins_dir .. "/.zenpm-update-stage"
     local staged_plugin = stage_dir .. "/" .. RELEASE_ROOT
     local backup_dir = plugins_dir .. "/." .. plugin_name .. ".backup"
     local had_plugin = is_dir(plugin_dir)
     remove_tree(stage_dir)
     remove_tree(backup_dir)
-    os.remove(zip_path)
-
-    local downloaded, download_err = download(release.asset.browser_download_url, zip_path, release.asset.digest)
-    if not downloaded then return false, download_err end
+    if not archive_path then
+        os.remove(zip_path)
+        local downloaded, download_err = download(release.asset.browser_download_url, zip_path, release.asset.digest,
+            progress and function(done) progress("downloading", done, release.asset.size) end)
+        if not downloaded then return false, download_err end
+        if progress then progress("installing") end
+    end
     if not Util.ensure_dir(stage_dir) then
         os.remove(zip_path)
         log_warn("could not create update staging directory")
@@ -606,24 +633,37 @@ local function install_release(daemon, release)
     return true, release.version
 end
 
-function Updater:update(daemon, allow_prerelease, force_refresh)
+-- Only consume files created by the backend in ZenPM's shared temp directory.
+function Updater:install_download(daemon, update)
+    if type(update.archive) ~= "string" or not update.archive:match("^zenpm%-update%-%d+%.zip$") then
+        return false, _("Could not verify the update download.")
+    end
+    local path = daemon:state_home() .. "/tmp/" .. update.archive
+    local verified, err = verify_archive(path, update.digest)
+    if not verified then return false, err end
+    local installed, result = install_release(update, path)
+    os.remove(path)
+    return installed, result
+end
+
+function Updater:update(daemon, allow_prerelease, force_refresh, progress)
     local ok, release_or_err = latest_release(daemon, allow_prerelease, force_refresh)
     if not ok then return false, release_or_err end
     local release = release_or_err
     if not release or not version_gt(release.tag, daemon:plugin_version()) then
         return true, "up_to_date"
     end
-    return install_release(daemon, release)
+    return install_release(release, nil, progress)
 end
 
-function Updater:reinstall(daemon, tag, allow_prerelease, force_refresh)
+function Updater:reinstall(daemon, tag, allow_prerelease, force_refresh, progress)
     local releases, err = fetch_releases(daemon, force_refresh)
     if not releases then return false, err end
     local wanted = tostring(tag or "")
     for _i, release in ipairs(releases) do
         local entry = find_asset(release, daemon)
         if entry and entry.tag == wanted and (allow_prerelease or not entry.prerelease) then
-            return install_release(daemon, entry)
+            return install_release(entry, nil, progress)
         end
     end
     return false, _("The selected ZenPM version is not available for this platform.")

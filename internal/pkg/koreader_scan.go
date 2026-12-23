@@ -1,6 +1,7 @@
 package pkg
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -56,7 +57,7 @@ var koreaderMetaVersion = regexp.MustCompile(`\bversion\s*=\s*["']([^"']+)["']`)
 // Always reconcile disk contents, including installs made outside ZenPM.
 func (m *Manager) ScanKOReaderPlugins(pluginDirs []string) (KOReaderPluginScanResult, error) {
 	var result KOReaderPluginScanResult
-	if err := m.lockOperation(); err != nil {
+	if err := m.lockOperation(context.Background()); err != nil {
 		return result, err
 	}
 	defer m.unlockOperation()
@@ -127,7 +128,7 @@ func (m *Manager) ScanKOReaderPlugins(pluginDirs []string) (KOReaderPluginScanRe
 			pluginPath := filepath.Join(pluginDir, dir.Name())
 			foundPaths[filepath.Clean(pluginPath)] = true
 
-			version, err := koreaderPluginVersion(pluginPath)
+			version, err := koreaderPluginVersion(pluginDir, dir.Name())
 			if err != nil {
 				log.Warnf("Could not read version for KOReader plugin %s: %v", module, err)
 				version = "0.0.0"
@@ -188,9 +189,10 @@ func (m *Manager) ScanKOReaderPlugins(pluginDirs []string) (KOReaderPluginScanRe
 			}
 
 			previous, exists := installedByID[id]
-			// ponytail: keep the highest known version; split selected/self-reported versions if external downgrades must be tracked.
+			// Other plugins can report stale metadata. ZenPM ships the build
+			// version itself, including after a local rebuild or downgrade.
 			if exists && previous.Version != "" && previous.Version != "0.0.0" &&
-				(version == "0.0.0" || releases.VersionGreater(previous.Version, version)) {
+				(version == "0.0.0" || (module != "zenpm" && releases.VersionGreater(previous.Version, version))) {
 				version = previous.Version
 			}
 			current := state.InstalledEntry{
@@ -457,8 +459,37 @@ func sameKOReaderPluginVersion(left, right string) bool {
 	return left != "" && left != "0.0.0" && left == right
 }
 
-func koreaderPluginVersion(pluginPath string) (string, error) {
-	if data, err := os.ReadFile(filepath.Join(pluginPath, "_meta.lua")); err == nil {
+func pluginVersionFile(plugin *os.Root) string {
+	data, err := plugin.ReadFile("VERSION")
+	if err != nil {
+		return ""
+	}
+	first, _, _ := strings.Cut(string(data), "\n")
+	return strings.TrimSpace(first)
+}
+
+func koreaderPluginVersion(directory, name string) (string, error) {
+	if !validKOReaderPluginName(name) {
+		return "", fmt.Errorf("invalid KOReader plugin name %q", name)
+	}
+	plugins, err := os.OpenRoot(directory)
+	if err != nil {
+		return "", err
+	}
+	defer plugins.Close()
+	plugin, err := plugins.OpenRoot(name)
+	if err != nil {
+		return "", err
+	}
+	defer plugin.Close()
+
+	// Match Daemon:plugin_version() even when a dev build only changed VERSION.
+	if name == "zenpm.koplugin" {
+		if version := pluginVersionFile(plugin); version != "" {
+			return version, nil
+		}
+	}
+	if data, err := plugin.ReadFile("_meta.lua"); err == nil {
 		match := koreaderMetaVersion.FindSubmatch(data)
 		if len(match) >= 2 {
 			if version := strings.TrimSpace(string(match[1])); version != "" {
@@ -467,13 +498,11 @@ func koreaderPluginVersion(pluginPath string) (string, error) {
 		}
 	}
 
-	if data, err := os.ReadFile(filepath.Join(pluginPath, "VERSION")); err == nil {
-		if version := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0]); version != "" {
-			return version, nil
-		}
+	if version := pluginVersionFile(plugin); version != "" {
+		return version, nil
 	}
 
-	if data, err := os.ReadFile(filepath.Join(pluginPath, "BUILD_INFO.json")); err == nil {
+	if data, err := plugin.ReadFile("BUILD_INFO.json"); err == nil {
 		var info struct {
 			Version string `json:"version"`
 		}

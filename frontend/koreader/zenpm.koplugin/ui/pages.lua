@@ -30,6 +30,16 @@ local function ellipsize(value, limit)
     return text
 end
 
+-- A README or release notes that failed to load says why, so it is not taken
+-- for a package that has none.
+local function content_unavailable_text(failed, missing, reason)
+    reason = Util.trim(tostring(reason or ""))
+    if reason == "" then
+        return missing
+    end
+    return failed .. " " .. reason
+end
+
 local function package_card_height(list_h, gap)
     return math.max(1, math.floor((list_h - gap * (PACKAGE_ROWS_PER_SCREEN - 1)) / PACKAGE_ROWS_PER_SCREEN))
 end
@@ -698,6 +708,47 @@ function Pages.source_details(view, bb, x, y, w, h, scroll)
     end, true)
 end
 
+-- Parsed README and release notes, kept across paints so a page turn does not re-parse
+-- the whole document; the renderer also reuses measurements only for the same blocks.
+local readme_parse = {}
+
+local function readme_markdown_blocks(readme)
+    if readme_parse.text ~= readme then
+        readme_parse = { text = readme, blocks = Markdown.parse(readme) }
+    end
+    return readme_parse.blocks
+end
+
+local release_notes_parse = {}
+
+local function release_notes_markdown_blocks(release_notes)
+    -- Date lines are localized and relative ("3 days ago"): rebuild them on a new day or language.
+    local day = os.date("!%Y-%m-%d", os.time())
+    local lang = I18n.get_lang()
+    local cached = release_notes_parse
+    if cached.text == release_notes and cached.day == day and cached.lang == lang then
+        return cached.blocks
+    end
+    local blocks = {}
+    for _i, block in ipairs(Markdown.parse(release_notes)) do
+        local tag, date
+        if block.kind == "heading" then
+            tag, date = block.text:match("^(.+) · (%d%d%d%d%-%d%d%-%d%d)%s*$")
+            if date then block.text = tag end
+        end
+        table.insert(blocks, block)
+        if date then
+            local relative = Models.friendly_published_at({ published_at = date .. "T00:00:00Z" })
+            table.insert(blocks, {
+                kind = "paragraph", role = "tiny", plain = true,
+                text = Models.localized_date(date) .. (relative ~= "" and " (" .. relative .. ")" or ""),
+            })
+        end
+    end
+    release_notes_parse = { text = release_notes, day = day, lang = lang, blocks = blocks }
+    return blocks
+end
+
 function Pages.package_details(view, bb, x, y, w, h, scroll)
     local m = Theme.metrics()
     local pad = m.pad
@@ -761,15 +812,17 @@ function Pages.package_details(view, bb, x, y, w, h, scroll)
     end
     if not is_font and not is_image_asset then
         local readme = tostring(pkg.readme or "")
-        if readme == "" then
-            readme = _("No README available.")
-            if pkg.readme_error_code then
-                readme = readme .. " " .. _("Error code: ") .. tostring(pkg.readme_error_code)
-            end
-        end
         table.insert(readme_blocks, { kind = "heading", level = 2, text = _("README"), plain = true })
-        for _i, block in ipairs(Markdown.parse(readme)) do
-            table.insert(readme_blocks, block)
+        if readme == "" then
+            table.insert(readme_blocks, {
+                kind = "paragraph",
+                text = content_unavailable_text(_("Could not load the README."), _("No README available."), pkg.readme_error),
+                plain = true,
+            })
+        else
+            for _i, block in ipairs(readme_markdown_blocks(readme)) do
+                table.insert(readme_blocks, block)
+            end
         end
     end
     if is_font and pkg.featured_image and pkg.featured_image ~= "" then
@@ -903,30 +956,13 @@ function Pages.package_details(view, bb, x, y, w, h, scroll)
         content_image_base_url = readme_base_url
     end
     if details_tab == "release_notes" then
-        content_blocks = {}
         local release_notes = tostring(pkg.release_notes or "")
         if release_notes == "" then
-            local message = _("No release notes available.")
-            if pkg.release_notes_error_code then
-                message = message .. " " .. _("Error code: ") .. tostring(pkg.release_notes_error_code)
-            end
-            table.insert(content_blocks, { kind = "paragraph", text = message, plain = true })
+            local message = content_unavailable_text(
+                _("Could not load the release notes."), _("No release notes available."), pkg.release_notes_error)
+            content_blocks = { { kind = "paragraph", text = message, plain = true } }
         else
-            for _i, block in ipairs(Markdown.parse(release_notes)) do
-                local tag, date
-                if block.kind == "heading" then
-                    tag, date = block.text:match("^(.+) · (%d%d%d%d%-%d%d%-%d%d)%s*$")
-                    if date then block.text = tag end
-                end
-                table.insert(content_blocks, block)
-                if date then
-                    local relative = Models.friendly_published_at({ published_at = date .. "T00:00:00Z" })
-                    table.insert(content_blocks, {
-                        kind = "paragraph", role = "tiny", plain = true,
-                        text = Models.localized_date(date) .. (relative ~= "" and " (" .. relative .. ")" or ""),
-                    })
-                end
-            end
+            content_blocks = release_notes_markdown_blocks(release_notes)
         end
         content_link_base_url = tostring(pkg.release_notes_base_url or "")
         if content_link_base_url == "" then

@@ -29,7 +29,16 @@ return {
     POLL_DELAY_SECONDS = 3.5,
     MAX_POLL_RETRIES = 20,
     PACKAGE_ACTION_MAX_POLL_RETRIES = 45,
-    PACKAGE_OPERATION_MAX_POLL_RETRIES = 360,
+    -- A backend that reports operations answers its status endpoint at once,
+    -- so poll it soon after starting and then every second for progress.
+    -- An uninstall usually finishes before the first poll.
+    PACKAGE_OPERATION_FIRST_POLL_SECONDS = 0.3,
+    PACKAGE_OPERATION_POLL_SECONDS = 1,
+    -- About 21 minutes at one poll a second.
+    PACKAGE_OPERATION_MAX_POLL_RETRIES = 1260,
+    -- How often a queued plugin update checks whether the reader has closed
+    -- their book, when ZenPM was closed while the queue ran.
+    BOOK_CLOSE_WAIT_SECONDS = 5,
     CONNECT_RETRIES = 40,
     CONNECT_RETRY_DELAY_SECONDS = 0.5,
     CONNECT_INITIAL_DELAY_SECONDS = 0.2,

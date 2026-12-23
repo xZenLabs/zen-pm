@@ -88,4 +88,70 @@ function Nav.draw_queue_banner(view, bb, x, y, w, h)
     P.focus_control(view, bb, "queue-banner", x, y, w, h, callback, { focus_type = "queue_banner" })
 end
 
+local PROGRESS_PAD_Y = 10
+local PROGRESS_BAR_H = 10
+local PROGRESS_BAR_GAP = 8
+
+-- Height of the progress banner: two lines of text over a bar.
+function Nav.progress_banner_height()
+    local line_h = P.text_size("Ag", Theme.scale(200), "small", { bold = true }).h
+    return Theme.scale(PROGRESS_PAD_Y) * 2 + line_h * 2 + Theme.scale(PROGRESS_BAR_GAP) + Theme.scale(PROGRESS_BAR_H)
+end
+
+-- The queue's progress, where the queue banner goes. progress is what
+-- App:package_progress_view returns. repaint is true when only the banner is
+-- redrawn: its hitbox and focus target are already registered.
+function Nav.draw_progress_banner(view, bb, x, y, w, h, progress, repaint)
+    P.box(bb, x, y, w, h, { border = false, background = Theme.panel })
+    P.rect(bb, x, y, w, Theme.scale(2), Theme.muted)
+    local pad = Theme.metrics().pad
+    local top = y + Theme.scale(PROGRESS_PAD_Y)
+    local bar_h = Theme.scale(PROGRESS_BAR_H)
+    local bar_y = y + h - Theme.scale(PROGRESS_PAD_Y) - bar_h
+    local text_h = bar_y - Theme.scale(PROGRESS_BAR_GAP) - top
+
+    -- The cancel button: an X in a square as tall as the banner, so it is
+    -- easy to hit. The rest of the banner opens the queue.
+    local right = x + w - pad
+    local close_x, close_w
+    if progress.cancellable then
+        local close_s = Theme.scale(28)
+        close_w = close_s + pad * 2
+        close_x = x + w - close_w
+        P.image(bb, Images.asset("close.svg"), close_x + pad, top + math.floor((text_h - close_s) / 2),
+            close_s, close_s, { is_icon = true })
+        right = close_x - Theme.scale(4)
+    end
+    if progress.percent then
+        local percent_text = tostring(progress.percent) .. "%"
+        local percent_w = P.text_size(percent_text, w, "default", { bold = true }).w
+        right = right - percent_w
+        P.vcenter_text(bb, percent_text, right, top, percent_w, text_h, "default", { bold = true })
+        right = right - Theme.scale(12)
+    end
+    local text_w = right - x - pad
+    local title = P.text(bb, progress.title, x + pad, top, text_w, "small", { bold = true })
+    P.text(bb, progress.detail, x + pad, top + title.h, text_w, "small")
+
+    local border = math.max(1, Theme.scale(2))
+    local bar_w = w - pad * 2
+    P.border(bb, x + pad, bar_y, bar_w, bar_h, border, Theme.border, math.floor(bar_h / 2), Theme.bg)
+    local fill = progress.fill and math.max(0, math.min(1, progress.fill)) or 0
+    local fill_w = math.floor((bar_w - border * 2) * fill)
+    if fill_w > 0 then
+        P.rounded_rect(bb, x + pad + border, bar_y + border, fill_w, bar_h - border * 2, Theme.ink,
+            math.floor((bar_h - border * 2) / 2))
+    end
+    if repaint then return end
+    local body_w = close_x and close_x - x or w
+    local callback = function() view.app:show_package_progress_queue() end
+    P.hit(view, x, y, body_w, h, callback, "progress-banner")
+    P.focus_control(view, bb, "progress-banner", x, y, body_w, h, callback, { focus_type = "queue_banner" })
+    if close_x then
+        local cancel = function() view.app:cancel_package_progress() end
+        P.hit(view, close_x, y, close_w, h, cancel, "progress-banner-cancel")
+        P.focus_control(view, bb, "progress-banner-cancel", close_x, y, close_w, h, cancel)
+    end
+end
+
 return Nav

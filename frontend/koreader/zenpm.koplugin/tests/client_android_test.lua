@@ -52,7 +52,7 @@ package.preload["zenpm_constants"] = function()
         UNIX_SOCKET = "/tmp/zenpm.sock",
     }
 end
-package.preload["android"] = function() return {} end
+package.loaded["android"] = {}
 
 local Client = require("client")
 local client = Client:new()

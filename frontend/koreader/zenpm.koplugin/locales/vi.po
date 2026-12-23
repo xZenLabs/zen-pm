@@ -90,9 +90,6 @@ msgstr "Luôn bỏ qua"
 msgid "Always manually pick version"
 msgstr "Luôn chọn phiên bản theo cách thủ công"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Một thao tác khác đang chạy. Vui lòng chờ."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Bạn có chắc chắn muốn xóa hàng đợi không?"
 
@@ -597,6 +594,12 @@ msgstr "Không có README."
 msgid "No release notes available."
 msgstr "Không có ghi chú phát hành có sẵn."
 
+msgid "Could not load the README."
+msgstr "Không thể tải README."
+
+msgid "Could not load the release notes."
+msgstr "Không thể tải ghi chú phát hành."
+
 msgid "No repositories configured."
 msgstr "Chưa cấu hình kho nào."
 
@@ -683,9 +686,6 @@ msgstr "Hàng đợi đã hoàn thành: %d đã thành công, %d không thành c
 
 msgid "Queue completed: %d succeeded."
 msgstr "Hàng đợi đã hoàn thành: %d đã thành công."
-
-msgid "Queue is running. Please wait."
-msgstr "Hàng đợi đang chạy. Vui lòng chờ."
 
 msgid "Queued"
 msgstr "Đã xếp hàng"

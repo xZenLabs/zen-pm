@@ -167,8 +167,23 @@ function Renderer.inline_text(value, base_url, plain)
     return formatted and PTF_HEADER .. value or value, links
 end
 
-local function add_text(layout, block, base_url, width)
-    local role = block.role or "small"
+-- Measured text and table entries, reused while the block, width, link base and font stay
+-- the same, so scrolling does not re-measure the whole document (benchmark tables in
+-- release notes reach thousands of cells). Image entries are rebuilt on every paint
+-- because their files arrive after the first paint.
+local measured_blocks = setmetatable({}, { __mode = "k" })
+
+local function block_role(block)
+    if block.kind == "heading" then
+        return block.level == 1 and "heading" or "small"
+    elseif block.kind == "code" or block.kind == "table" then
+        return "mono"
+    end
+    return block.role or "small"
+end
+
+local function text_entry(block, base_url, width)
+    local role = block_role(block)
     local opts = {}
     local pad = 0
     local source = block.text
@@ -177,16 +192,14 @@ local function add_text(layout, block, base_url, width)
     end
     local text, links = Renderer.inline_text(source, base_url, block.plain or block.kind == "code")
     if block.kind == "heading" then
-        role = block.level == 1 and "heading" or "small"
         opts.bold = true
     elseif block.kind == "code" then
-        role = "mono"
         pad = Theme.scale(8)
         opts.line_height = 0.1
     end
     local text_width = math.max(1, width - pad * 2)
     local lines, line_height = P.paragraph_metrics(text, text_width, role, opts)
-    table.insert(layout, {
+    return {
         kind = block.kind == "code" and "code" or "text",
         text = text,
         role = role,
@@ -195,7 +208,7 @@ local function add_text(layout, block, base_url, width)
         line_height = line_height,
         pad = pad,
         links = links,
-    })
+    }
 end
 
 local function fallback_text_entry(text, width)
@@ -284,26 +297,34 @@ local function queue_prepared_image_poll(view, ref)
     poll()
 end
 
-local function table_row(cells, base_url, column_width, bold)
+-- cell_heights memoizes cell measurements for one layout pass: benchmark tables repeat
+-- the same cells ("—", "16.0 ms") hundreds of times.
+local function table_row(cells, base_url, column_width, bold, cell_heights)
     local row = { cells = {}, bold = bold }
     local row_height = 1
     for _i, cell in ipairs(cells) do
         local text, links = Renderer.inline_text(cell, base_url)
-        local lines, line_height = P.paragraph_metrics(text, column_width, "mono", { bold = bold, line_height = 0.1 })
-        row_height = math.max(row_height, math.max(line_height, lines * line_height))
+        local key = column_width .. (bold and "b" or "n") .. text
+        local cell_height = cell_heights[key]
+        if not cell_height then
+            local lines, line_height = P.paragraph_metrics(text, column_width, "mono", { bold = bold, line_height = 0.1 })
+            cell_height = math.max(line_height, lines * line_height)
+            cell_heights[key] = cell_height
+        end
+        row_height = math.max(row_height, cell_height)
         table.insert(row.cells, { text = text, links = links })
     end
     row.h = row_height
     return row
 end
 
-local function add_table(layout, block, base_url, width)
+local function table_entry(block, base_url, width, cell_heights)
     local column_count = #block.header
     local column_gap = Theme.scale(7)
     local column_width = math.max(1, math.floor((width - column_gap * (column_count - 1)) / column_count))
-    local rows = { table_row(block.header, base_url, column_width, true) }
+    local rows = { table_row(block.header, base_url, column_width, true, cell_heights) }
     for _i, cells in ipairs(block.rows) do
-        table.insert(rows, table_row(cells, base_url, column_width, false))
+        table.insert(rows, table_row(cells, base_url, column_width, false, cell_heights))
     end
 
     local rule_h = Theme.scale(1)
@@ -313,14 +334,30 @@ local function add_table(layout, block, base_url, width)
         total = total + row.h
         if index < #rows then total = total + rule_h end
     end
-    table.insert(layout, {
+    return {
         kind = "table",
         rows = rows,
         column_width = column_width,
         column_gap = column_gap,
         rule_h = rule_h,
         h = total + Theme.scale(2),
-    })
+    }
+end
+
+local function measured_entry(block, base_url, width, cell_heights)
+    local face = Theme.face(block_role(block))
+    local cached = measured_blocks[block]
+    if cached and cached.width == width and cached.base_url == base_url and cached.face == face then
+        return cached.entry
+    end
+    local entry
+    if block.kind == "table" then
+        entry = table_entry(block, base_url, width, cell_heights)
+    else
+        entry = text_entry(block, base_url, width)
+    end
+    measured_blocks[block] = { width = width, base_url = base_url, face = face, entry = entry }
+    return entry
 end
 
 local function image_entry(view, block, image_base_url, width, image_refs)
@@ -375,16 +412,14 @@ end
 function Renderer.render(view, bb, blocks, base_url, image_base_url, x, y, width, height, scroll, image_refs)
     local gap = Theme.scale(10)
     local layout = {}
+    local cell_heights = {}
     for _i, block in ipairs(blocks) do
         if block.kind == "rule" then
             table.insert(layout, { kind = "rule", h = Theme.scale(1) })
         elseif block.kind == "image" then
-            local entry = image_entry(view, block, image_base_url, width, image_refs)
-            table.insert(layout, entry)
-        elseif block.kind == "table" then
-            add_table(layout, block, base_url, width)
+            table.insert(layout, image_entry(view, block, image_base_url, width, image_refs))
         else
-            add_text(layout, block, base_url, width)
+            table.insert(layout, measured_entry(block, base_url, width, cell_heights))
         end
     end
 
@@ -488,10 +523,12 @@ function Renderer.render(view, bb, blocks, base_url, image_base_url, x, y, width
                 if text_h < entry.line_height then
                     goto next_entry
                 end
-                entry.opts.links = entry.links
-                entry.opts.link_view = view
-                entry.opts.link_callback = function(url) view.app:open_external_link(url) end
-                P.scrollable_paragraph(bb, entry.text, x, visible_y, width, text_h, entry.role, visible_y - entry_y, entry.opts)
+                local opts = {}
+                for key, value in pairs(entry.opts) do opts[key] = value end
+                opts.links = entry.links
+                opts.link_view = view
+                opts.link_callback = function(url) view.app:open_external_link(url) end
+                P.scrollable_paragraph(bb, entry.text, x, visible_y, width, text_h, entry.role, visible_y - entry_y, opts)
             end
         end
         ::next_entry::

@@ -154,7 +154,7 @@ func (m *Manager) installKOReaderIconPack(entry *repo.CatalogEntry, root, assetN
 	if err := os.MkdirAll(directory, 0755); err != nil {
 		return "", err
 	}
-	if err := replaceTree(source, destination); err != nil {
+	if err := replaceTree(source, directory, packID); err != nil {
 		return "", err
 	}
 	return destination, nil

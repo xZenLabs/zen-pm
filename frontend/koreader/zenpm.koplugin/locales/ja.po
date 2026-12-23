@@ -90,9 +90,6 @@ msgstr "常に無視する"
 msgid "Always manually pick version"
 msgstr "常に手動でバージョンを選択する"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "別の操作が進行中です。お待ちください。"
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "キューをクリアしてもよろしいですか?"
 
@@ -597,6 +594,12 @@ msgstr "利用可能な README はありません。"
 msgid "No release notes available."
 msgstr "リリースノートはありません。"
 
+msgid "Could not load the README."
+msgstr "READMEを読み込めませんでした。"
+
+msgid "Could not load the release notes."
+msgstr "リリースノートを読み込めませんでした。"
+
 msgid "No repositories configured."
 msgstr "リポジトリが設定されていません。"
 
@@ -683,9 +686,6 @@ msgstr "キューが完了しました: %d は成功しました、%d は失敗�
 
 msgid "Queue completed: %d succeeded."
 msgstr "キューが完了しました: %d は成功しました。"
-
-msgid "Queue is running. Please wait."
-msgstr "キューが実行中です。お待ちください。"
 
 msgid "Queued"
 msgstr "キューに入れられました"

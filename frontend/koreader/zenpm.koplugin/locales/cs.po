@@ -90,9 +90,6 @@ msgstr "Vždy ignorovat"
 msgid "Always manually pick version"
 msgstr "Vždy ručně vyberte verzi"
 
-msgid "Another operation is in progress. Please wait."
-msgstr "Probíhá jiná operace. Počkejte prosím."
-
 msgid "Are you sure you want to clear the queue?"
 msgstr "Opravdu chcete vymazat frontu?"
 
@@ -597,6 +594,12 @@ msgstr "Není k dispozici žádný soubor README."
 msgid "No release notes available."
 msgstr "Nejsou k dispozici žádné poznámky k vydání."
 
+msgid "Could not load the README."
+msgstr "Nepodařilo se načíst README."
+
+msgid "Could not load the release notes."
+msgstr "Nepodařilo se načíst poznámky k vydání."
+
 msgid "No repositories configured."
 msgstr "Nejsou nastavena žádná úložiště."
 
@@ -683,9 +686,6 @@ msgstr "Fronta dokončena: %d úspěšné, %d neúspěšné."
 
 msgid "Queue completed: %d succeeded."
 msgstr "Fronta dokončena: %d bylo úspěšné."
-
-msgid "Queue is running. Please wait."
-msgstr "Fronta běží. Čekejte prosím."
 
 msgid "Queued"
 msgstr "Ve frontě"

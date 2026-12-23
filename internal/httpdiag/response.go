@@ -26,6 +26,9 @@ const UserAgent = "ZenPM/1.0 (+https://github.com/xZenLabs/zen-pm)"
 // callers can report it without parsing the message.
 type StatusError struct {
 	StatusCode int
+	// URL is the address that answered, with any password redacted, or
+	// empty when the response did not say.
+	URL string
 	// RetryAfter is the wait the server asked for in a Retry-After header, or
 	// zero when it gave none.
 	RetryAfter time.Duration
@@ -105,8 +108,13 @@ func ResponseError(resp *http.Response) error {
 	if bodyErr != nil {
 		message += fmt.Sprintf(" body_read_error=%q", bodyErr.Error())
 	}
+	url := ""
+	if target != "<unknown>" {
+		url = target
+	}
 	return &StatusError{
 		StatusCode: resp.StatusCode,
+		URL:        url,
 		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
 		message:    message + ")",
 	}

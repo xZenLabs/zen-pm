@@ -6,7 +6,9 @@ local Util = require("zenpm_util")
 
 local ok_datastorage, DataStorage = pcall(require, "datastorage")
 local ok_lfs, lfs = pcall(require, "libs/libkoreader-lfs")
-local ok_android, android = pcall(require, "android")
+-- Only KOReader's Android device loads it: a require elsewhere is a slow failed search.
+local android = package.loaded["android"]
+local ok_android = android ~= nil
 
 local Daemon = {}
 local cli_wrapper_marker = "# Managed by ZenPM."

@@ -400,7 +400,8 @@ function Header.draw(view, bb, x, y, w)
     elseif page == "installed" then
         local updates = view.app:installed_update_count()
         local label = _("Update All") .. " (" .. tostring(updates) .. ")"
-        local enabled = updates > 0 and not view.app.state.queue_running
+        -- While the queue runs, the updates join it.
+        local enabled = updates > 0
         right_x = right_x - title_button_width(label)
         draw_title_button(view, bb, right_x, button_y, label, function()
             view.app:queue_all_updates()

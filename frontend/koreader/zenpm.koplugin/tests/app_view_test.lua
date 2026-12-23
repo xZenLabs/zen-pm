@@ -597,4 +597,75 @@ assert(hold_focus.focus_key == "queue-banner")
 assert(AppView.onZenPMFocusMove(hold_focus, { 0, -1 }) == true)
 assert(hold_focus.focus_key == "package:one")
 
+-- The queue's progress replaces the queue banner, the page ends above it,
+-- and a step redraws just the banner unless a dialog is on top.
+do
+    local Nav = require("ui/nav")
+    local UIManager = require("ui/uimanager")
+    local Screen = require("device").screen
+    Screen.bb = { screen = true }
+    local drawn = {}
+    Nav.progress_banner_height = function() return 30 end
+    Nav.draw_progress_banner = function(_view, bb, x, y, w, h, progress, repaint)
+        table.insert(drawn, { bb = bb, x = x, y = y, w = w, h = h, title = progress.title, repaint = repaint })
+    end
+    Nav.draw_queue_banner = function() error("the progress banner replaces the queue banner") end
+    local progress = { title = "Installing A", detail = "Downloading", key = "1" }
+    local content_h
+    local refreshed = 0
+    local banner_view = setmetatable({
+        app = {
+            state = { page = "installed" },
+            queue_count = function() return 2 end,
+            package_progress_view = function() return progress end,
+        },
+        draw_content = function(_i, _j, _k, _y, _w, h) content_h = h end,
+        refresh = function() refreshed = refreshed + 1 end,
+    }, { __index = AppView })
+    AppView.paintTo(banner_view, {}, 0, 0)
+    -- Screen 200 high, nav 20 at y 180, banner 30 above it at y 150.
+    assert(#drawn == 1 and drawn[1].y == 150 and drawn[1].h == 30 and not drawn[1].repaint)
+    assert(content_h == 150, "the page ends above the banner")
+    assert(banner_view._progress_banner_rect.y == 150)
+
+    UIManager.getTopmostVisibleWidget = function() return banner_view end
+    dirty = nil
+    AppView.repaint_progress_banner(banner_view)
+    assert(#drawn == 2 and drawn[2].bb == Screen.bb and drawn[2].repaint)
+    assert(dirty.widget == nil and dirty.mode == "ui" and dirty.region.y == 150)
+
+    UIManager.getTopmostVisibleWidget = function() return { dialog = true } end
+    dirty = nil
+    AppView.repaint_progress_banner(banner_view)
+    assert(#drawn == 2 and dirty == nil, "a dialog on top is not painted over")
+
+    -- The cancel button appearing or going lays the page out again, so its
+    -- hitbox follows it.
+    UIManager.getTopmostVisibleWidget = function() return banner_view end
+    progress = { title = "Installing A", detail = "Downloading", key = "1|x", cancellable = true }
+    AppView.repaint_progress_banner(banner_view)
+    assert(refreshed == 1 and #drawn == 2)
+    AppView.paintTo(banner_view, {}, 0, 0)
+    assert(banner_view._progress_banner_rect.cancellable)
+    AppView.repaint_progress_banner(banner_view)
+    assert(refreshed == 1 and drawn[#drawn].repaint)
+    progress = { title = "Installing A", detail = "Cancelling...", key = "3" }
+    AppView.repaint_progress_banner(banner_view)
+    assert(refreshed == 2)
+    refreshed = 0
+
+    -- The banner going away lays the page out again.
+    progress = nil
+    AppView.repaint_progress_banner(banner_view)
+    assert(refreshed == 1)
+
+    -- On the queue page the banner sits at the bottom of the screen.
+    progress = { title = "Queue 1/2: Installing A", detail = "", key = "2" }
+    banner_view.app.state.page = "queue"
+    AppView.paintTo(banner_view, {}, 0, 0)
+    assert(drawn[#drawn].y == 170 and content_h == 170 - header_y)
+    UIManager.getTopmostVisibleWidget = nil
+    Nav.progress_banner_height, Nav.draw_progress_banner, Nav.draw_queue_banner = nil, nil, nil
+end
+
 print("app view tests passed")

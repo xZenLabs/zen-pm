@@ -34,6 +34,8 @@ local requested_headers
 local request_count = 0
 local response_codes
 local response_headers
+local archive_requests = 0
+local simulate_archive
 local authorizations = {}
 local resolver_refreshes = 0
 local resolver_ready = false
@@ -74,6 +76,7 @@ end
 package.preload["ssl.https"] = function()
     return {
         request = function(options)
+            assert(options.method == "GET" and options.redirect == false)
             request_count = request_count + 1
             requested_url = options.url
             requested_headers = options.headers
@@ -86,13 +89,25 @@ package.preload["ssl.https"] = function()
             if response_codes and response_codes[1] == "network failure" then
                 return nil, "network failure"
             end
+            if options.url == simulate_archive then
+                archive_requests = archive_requests + 1
+                if archive_requests == 1 then
+                    options.sink("partial archive")
+                    return nil, "wantread"
+                end
+                options.sink("complete archive")
+                return nil, "timeout"
+            end
             options.sink("[]")
             return 1, response_codes and table.remove(response_codes, 1) or 200, response_headers or {}, "OK"
         end,
     }
 end
 package.preload["ltn12"] = function()
-    return { sink = { table = function(target) return function(chunk) table.insert(target, chunk) end end } }
+    return { sink = {
+        table = function(target) return function(chunk) table.insert(target, chunk) end end,
+        file = function(file) return function(chunk) assert(file:write(chunk)) return 1 end end,
+    } }
 end
 
 local Updater = require("updater")
@@ -127,6 +142,14 @@ resolver_symbol = nil
 ok, version = Updater:check(daemon, true)
 assert(ok and version == "1.0.1-beta1")
 
+local android_daemon = {
+    is_android = function() return true end,
+    plugin_version = function() return "1.7.5" end,
+    android_companion_version = function() return "1.7.4" end,
+}
+ok, version = Updater:check_version(android_daemon, "1.7.5")
+assert(ok and version == "1.7.5")
+
 local ereader_daemon = {
     detect_platform = function() return "ereader" end,
     host_backend_platform = function() return "linux" end,
@@ -149,7 +172,7 @@ for _i, case in ipairs({
     { codes = { 401, 401 }, attempts = 2, err = "Authenticated GitHub request returned HTTP 401; anonymous retry failed: GitHub returned HTTP 401" },
     { codes = { 401, 403 }, attempts = 2, err = "Authenticated GitHub request returned HTTP 401; anonymous retry failed: GitHub returned HTTP 403" },
     { codes = { 401, "network failure" }, attempts = 3,
-      err = "Authenticated GitHub request returned HTTP 401; anonymous retry failed: Could not connect to GitHub: network failure" },
+      err = "Authenticated GitHub request returned HTTP 401; anonymous retry failed: Could not connect to GitHub: network failure (api.github.com)" },
     { codes = { 403 }, attempts = 1, err = "GitHub returned HTTP 403" },
 }) do
     response_codes = case.codes
@@ -176,8 +199,7 @@ assert(not ok and version == "GitHub returned HTTP 401")
 assert(request_count == before + 1)
 assert(authorizations[request_count] == "")
 
--- A failed download probe reports its error instead of raising. The probe
--- loop variable used to shadow gettext, so these paths called a number.
+-- Download failures and untrusted redirects must stop before installation.
 package.preload["libs/libkoreader-lfs"] = function()
     return { attributes = function(path) return path == token_home and { mode = "directory" } or nil end }
 end
@@ -190,6 +212,8 @@ for _i, case in ipairs({
     { codes = { 200, 302 }, err = "GitHub supplied an invalid download redirect." },
     { codes = { 200, 302 }, location = "https://example.com/ZenPM.zip",
       err = "GitHub supplied an untrusted download URL." },
+    { codes = { 200, 302 }, location = "//example.com/ZenPM.zip",
+      err = "GitHub supplied an untrusted download URL." },
 }) do
     response_codes = case.codes
     response_headers = { location = case.location }
@@ -200,8 +224,58 @@ for _i, case in ipairs({
     assert(request_count == before + 2)
     assert(requested_url == releases[1].assets[1].browser_download_url)
 end
+response_codes = { 200, 302 }
+simulate_archive = "https://release-assets.githubusercontent.com/example/archive.zip"
+response_headers = { location = simulate_archive }
+local progress = {}
+releases[1].assets[1].size = 64
+local update_ok, update_err = Updater:update(daemon, true, true, function(stage, done, total)
+    assert(stage == "downloading" and total == 64)
+    table.insert(progress, done)
+end)
+assert(progress[#progress - 1] == #"partial archive" and progress[#progress] == #"complete archive")
+assert(not update_ok and update_err == "Connection to release-assets.githubusercontent.com timed out (timeout).")
+assert(archive_requests == 2)
+assert(io.open(token_home .. "/.zenpm-update.zip", "rb") == nil)
 response_headers = nil
+-- A completed backend download is verified before extraction. It must
+-- never trigger another request or touch paths outside the staging area.
+local archive_name = "zenpm-update-123.zip"
+local archive_path = token_home .. "/tmp/" .. archive_name
+local digest = releases[1].assets[1].digest
+local update = { version = "1.0.1-beta1", archive = archive_name, digest = digest }
+local actual = string.rep("0", 64)
+package.preload["ffi/sha2"] = function()
+    return { sha256 = function() return function(data)
+        if not data then return actual end
+        assert(data == "test archive")
+    end end }
+end
+execute("mkdir -p " .. token_home .. "/tmp")
+local function stage()
+    local file = assert(io.open(archive_path, "wb"))
+    file:write("test archive")
+    file:close()
+end
+before = request_count
+stage()
+assert(not Updater:install_download(daemon, { archive = "../" .. archive_name, digest = digest }))
+update_ok, update_err = Updater:install_download(daemon, update)
+assert(not update_ok and update_err == "Downloaded update checksum did not match.")
+assert(not io.open(archive_path, "rb"))
+actual = digest:sub(8)
+stage()
+require("zenpm_util").ensure_dir = function() return true end
+require("ffi/archiver").Reader = { new = function()
+    return { open = function(_i, path)
+        assert(path == archive_path)
+        return false
+    end }
+end }
+update_ok, update_err = Updater:install_download(daemon, update)
+assert(not update_ok and update_err == "Could not open update archive.")
+assert(not io.open(archive_path, "rb") and before == request_count)
 os.execute = execute
-os.execute("rmdir " .. token_home)
+os.execute("rmdir " .. token_home .. "/tmp " .. token_home)
 
 print("updater tests passed")

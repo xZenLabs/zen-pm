@@ -395,15 +395,18 @@ func (s *State) CachedUninstallScriptPath(id string) string {
 
 func safePackageID(id string) string {
 	var b strings.Builder
-	for _, r := range id {
+	// Escape bytes reversibly so distinct package IDs cannot select the
+	// same cached script by substituting a separator for an underscore.
+	for i := 0; i < len(id); i++ {
+		r := id[i]
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			b.WriteRune(r)
+			b.WriteByte(r)
 		} else {
-			b.WriteByte('_')
+			fmt.Fprintf(&b, "%%%02X", r)
 		}
 	}
 	if b.Len() == 0 {
-		return "package"
+		return "%"
 	}
 	return b.String()
 }

@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -342,14 +343,15 @@ func (m *Manager) CacheInstalledUninstallScripts(catalog []*CatalogEntry) {
 			log.Warnf("Could not cache uninstall script for %s: %v", e.ID, err)
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-			log.Warnf("Could not create script cache dir for %s: %v", e.ID, err)
-			continue
-		}
-		if err := os.WriteFile(path, data, 0755); err != nil {
+		if err := m.CacheUninstallScript(e.ID, data); err != nil {
 			log.Warnf("Could not write uninstall script cache for %s: %v", e.ID, err)
 		}
 	}
+}
+
+// CacheUninstallScript publishes a complete file without following an existing link.
+func (m *Manager) CacheUninstallScript(id string, data []byte) error {
+	return writeFileAtomic(m.st.ScriptDir, m.st.CachedUninstallScriptPath(id), data)
 }
 
 func isNativeKOReaderPackage(entry *CatalogEntry) bool {
@@ -389,17 +391,27 @@ func fillMissingKindleScriptURLs(catalog []*CatalogEntry, repositories []state.R
 }
 
 // FetchScript downloads a script URL to a temp file and returns its path.
-func (m *Manager) FetchScript(scriptURL string) (string, error) {
-	name := fmt.Sprintf("script-%d.sh", time.Now().UnixNano())
-	dst := filepath.Join(m.st.TmpDir, name)
-	data, err := fetchBytes(scriptURL)
+func (m *Manager) FetchScript(ctx context.Context, scriptURL string) (string, error) {
+	data, err := fetchBytesContext(ctx, scriptURL, repositoryFetchTimeout)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err != nil {
 		return "", fmt.Errorf("fetch %s: %w", scriptURL, err)
 	}
-	if err := os.WriteFile(dst, data, 0755); err != nil {
+	file, err := os.CreateTemp(m.st.TmpDir, "script-*.sh")
+	if err != nil {
+		return "", fmt.Errorf("create script: %w", err)
+	}
+	_, err = file.Write(data)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
 		return "", fmt.Errorf("write script: %w", err)
 	}
-	return dst, nil
+	return file.Name(), nil
 }
 
 func toStateCatalog(entries []*CatalogEntry) []state.CatalogEntry {

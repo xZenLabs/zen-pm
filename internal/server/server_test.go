@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1589,7 +1590,7 @@ func TestPackageActionReportsDefinitiveOperationResult(t *testing.T) {
 
 func TestPackageOperationLifecycle(t *testing.T) {
 	srv := New(nil, nil, nil, 0)
-	id := srv.startPackageOperation("reader", "install")
+	id, _ := srv.startPackageOperation("reader", "install")
 	srv.finishPackageOperation(id, nil)
 
 	rec := httptest.NewRecorder()
@@ -1609,6 +1610,90 @@ func TestPackageOperationLifecycle(t *testing.T) {
 	srv.handlePackageOperation(missing, httptest.NewRequest(http.MethodGet, "/package-operations/missing", nil))
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing status = %d, want 404", missing.Code)
+	}
+}
+
+func cancelPackageOperationRequest(t *testing.T, srv *Server, method, id string) (int, packageOperation) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	srv.handlePackageOperation(rec, httptest.NewRequest(method, "/package-operations/"+id+"/cancel", nil))
+	var operation packageOperation
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &operation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rec.Code, operation
+}
+
+func TestPackageOperationCancelStopsDownload(t *testing.T) {
+	srv := New(nil, nil, nil, 0)
+	id, ctx := srv.startPackageOperation("reader", "install")
+	code, operation := cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if code != http.StatusOK || !operation.CancelRequested || operation.Applying || operation.Status != "running" {
+		t.Fatalf("cancel = %d, %#v", code, operation)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("cancel outside a critical section did not end the operation context")
+	}
+	if status := srv.finishPackageOperation(id, fmt.Errorf("install reader: fetch: %w", ctx.Err())); status != "cancelled" {
+		t.Fatalf("status = %q, want cancelled", status)
+	}
+	rec := httptest.NewRecorder()
+	srv.handlePackageOperation(rec, httptest.NewRequest(http.MethodGet, "/package-operations/"+id, nil))
+	var final packageOperation
+	if err := json.Unmarshal(rec.Body.Bytes(), &final); err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != "cancelled" || final.Error != "" || final.CancelRequested {
+		t.Fatalf("operation = %#v", final)
+	}
+}
+
+func TestPackageOperationCancelWaitsForCriticalSection(t *testing.T) {
+	srv := New(nil, nil, nil, 0)
+	id, ctx := srv.startPackageOperation("reader", "reinstall")
+	srv.setPackageOperationApplying(id, true)
+	code, operation := cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if code != http.StatusOK || !operation.CancelRequested || !operation.Applying {
+		t.Fatalf("cancel = %d, %#v", code, operation)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("cancel interrupted a critical section")
+	}
+	srv.setPackageOperationApplying(id, false)
+	if ctx.Err() == nil {
+		t.Fatal("cancel was not applied once the critical section ended")
+	}
+}
+
+func TestPackageOperationCancelAfterCriticalWorkKeepsResult(t *testing.T) {
+	srv := New(nil, nil, nil, 0)
+	id, _ := srv.startPackageOperation("reader", "uninstall")
+	srv.setPackageOperationApplying(id, true)
+	cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if status := srv.finishPackageOperation(id, nil); status != "succeeded" {
+		t.Fatalf("status = %q, want succeeded", status)
+	}
+	id, ctx := srv.startPackageOperation("reader", "install")
+	cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	// A failure the cancel did not cause stays a failure.
+	if status := srv.finishPackageOperation(id, errors.New("disk full")); status != "failed" || ctx.Err() == nil {
+		t.Fatalf("status = %q", status)
+	}
+	code, operation := cancelPackageOperationRequest(t, srv, http.MethodPost, id)
+	if code != http.StatusOK || operation.Status != "failed" || operation.Error != "disk full" {
+		t.Fatalf("cancel of a finished operation = %d, %#v", code, operation)
+	}
+
+	if code, _ := cancelPackageOperationRequest(t, srv, http.MethodGet, id); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET cancel = %d, want 405", code)
+	}
+	if code, _ := cancelPackageOperationRequest(t, srv, http.MethodPost, "missing"); code != http.StatusNotFound {
+		t.Fatalf("missing cancel = %d, want 404", code)
+	}
+	if code, _ := cancelPackageOperationRequest(t, srv, http.MethodPost, "a/b"); code != http.StatusBadRequest {
+		t.Fatalf("nested cancel = %d, want 400", code)
 	}
 }
 
@@ -2088,5 +2173,123 @@ func TestShouldLogClientMessageKeepsImportantWAFLogs(t *testing.T) {
 		if got := shouldLogClientMessage(message); got != want {
 			t.Fatalf("shouldLogClientMessage(%q) = %v, want %v", message, got, want)
 		}
+	}
+}
+
+func TestPackageOperationReportsProgress(t *testing.T) {
+	srv := New(nil, nil, nil, 0)
+	id, _ := srv.startPackageOperation("reader", "install")
+	read := func() packageOperation {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.handlePackageOperation(rec, httptest.NewRequest(http.MethodGet, "/package-operations/"+id, nil))
+		var operation packageOperation
+		if err := json.Unmarshal(rec.Body.Bytes(), &operation); err != nil {
+			t.Fatal(err)
+		}
+		return operation
+	}
+	report := func(progress pkg.Progress) { srv.setPackageOperationProgress(id, progress) }
+
+	report(pkg.Progress{Package: "libfoo", Stage: pkg.StageDownloading, Downloaded: 512, Total: 2048})
+	operation := read()
+	if operation.Stage != "downloading" || operation.CurrentPackage != "libfoo" ||
+		operation.BytesDone != 512 || operation.BytesTotal != 2048 {
+		t.Fatalf("dependency download = %#v", operation)
+	}
+	report(pkg.Progress{Package: "reader", Stage: pkg.StageDownloading, Downloaded: 100, Total: -1})
+	operation = read()
+	if operation.CurrentPackage != "" || operation.BytesDone != 100 || operation.BytesTotal != 0 {
+		t.Fatalf("download of unknown size = %#v", operation)
+	}
+	report(pkg.Progress{Package: "reader", Stage: pkg.StageInstalling})
+	operation = read()
+	if operation.Stage != "installing" || operation.BytesDone != 0 {
+		t.Fatalf("installing = %#v", operation)
+	}
+	srv.finishPackageOperation(id, nil)
+	report(pkg.Progress{Package: "reader", Stage: pkg.StageDownloading, Downloaded: 1})
+	if operation = read(); operation.Status != "succeeded" || operation.Stage != "installing" {
+		t.Fatalf("a finished operation changed: %#v", operation)
+	}
+}
+
+// An install started through the API reports its download while it runs.
+func TestPackageActionReportsDownloadProgress(t *testing.T) {
+	t.Setenv("ZENPM_HOME", filepath.Join(t.TempDir(), "ZenPM"))
+	koHome := t.TempDir()
+	t.Setenv("HOME", koHome)
+	if err := os.MkdirAll(filepath.Join(koHome, ".config", "koreader", "plugins"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("PK"))
+		w.(http.Flusher).Flush()
+		select {
+		case started <- struct{}{}:
+		case <-r.Context().Done():
+		}
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	defer upstream.CloseClientConnections()
+	if err := st.WriteCatalog([]state.CatalogEntry{{
+		ID:        "plugin",
+		Name:      "Plugin",
+		Version:   "1.0.0",
+		Repo:      "ZenLabs",
+		Platforms: []string{"koreader"},
+		Source:    "https://github.com/owner/plugin",
+		Assets:    `[{"arch":"any","asset":"plugin.koplugin.zip","url":"` + upstream.URL + `/plugin.koplugin.zip"}]`,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	repos := repo.New(st)
+	srv := New(st, repos, pkg.New(st, repos, "host"), 0)
+
+	rec := httptest.NewRecorder()
+	srv.handlePackageAction(rec, httptest.NewRequest(http.MethodPost, "/packages/plugin/install", nil))
+	var accepted struct {
+		OperationID string `json:"operation_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil || rec.Code != http.StatusAccepted {
+		t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the download did not start")
+	}
+	var operation packageOperation
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		status := httptest.NewRecorder()
+		srv.handlePackageOperation(status, httptest.NewRequest(http.MethodGet, "/package-operations/"+accepted.OperationID, nil))
+		if err := json.Unmarshal(status.Body.Bytes(), &operation); err != nil {
+			t.Fatal(err)
+		}
+		if operation.BytesDone == 2 {
+			break
+		}
+	}
+	if operation.Status != "running" || operation.Stage != "downloading" ||
+		operation.BytesDone != 2 || operation.BytesTotal != 1048576 || operation.CurrentPackage != "" {
+		t.Fatalf("operation mid-download = %#v", operation)
+	}
+
+	if code, _ := cancelPackageOperationRequest(t, srv, http.MethodPost, accepted.OperationID); code != http.StatusOK {
+		t.Fatalf("cancel = %d", code)
+	}
+	for deadline := time.Now().Add(5 * time.Second); srv.backgroundJobs.Load() != 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if srv.backgroundJobs.Load() != 0 {
+		t.Fatal("the cancelled install did not finish")
 	}
 }

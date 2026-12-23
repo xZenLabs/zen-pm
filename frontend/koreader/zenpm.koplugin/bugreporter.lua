@@ -5,13 +5,17 @@ local _ = require("gettext")
 
 local PROXY_URL = "https://zen-pm-reporter.misty-mud-afb2.workers.dev/"
 local UPLOAD_URL = PROXY_URL .. "upload"
+local ISSUES_URL = "https://github.com/xZenLabs/zen-pm/issues"
+local MAX_LOG_BYTES = 64 * 1024
 local MAX_INLINE_LOG = 60000
 local MAX_TITLE = 500
 local MAX_BODY = 65536
 local REPORT_TIMEOUT = { block = 10, total = 30 }
 
 local Reporter = {}
-local ok_android, android = pcall(require, "android")
+-- Only KOReader's Android device loads it: a require elsewhere is a slow failed search.
+local android = package.loaded["android"]
+local ok_android = android ~= nil
 
 local function show_input_dialog(dialog)
     UIManager:show(dialog)
@@ -32,7 +36,7 @@ end
 
 local function log_url(response)
     if type(response) == "table" then
-        return response.url
+        return type(response.url) == "string" and response.url or nil
     end
     return tostring(response or ""):match('"url"%s*:%s*"([^"]+)"')
 end
@@ -52,6 +56,20 @@ local function device_name()
     return Device.model or Device.model_name or Device.device_model or Device.name or "unknown"
 end
 
+local function read_log_tail(path)
+    local file = io.open(path, "rb")
+    if not file then return nil end
+    local size = file:seek("end")
+    local start = size and math.max(0, size - MAX_LOG_BYTES) or 0
+    file:seek("set", start)
+    local contents = file:read(MAX_LOG_BYTES) or ""
+    file:close()
+    if start > 0 then
+        contents = "[...truncated]\n" .. contents:gsub("^[\128-\191]+", "")
+    end
+    return contents
+end
+
 local function koreader_crash_log(app)
     if ok_android and type(android.dumpLogs) == "function" then
         pcall(android.dumpLogs)
@@ -59,33 +77,24 @@ local function koreader_crash_log(app)
     local ok_datastorage, DataStorage = pcall(require, "datastorage")
     local data_dir = ok_datastorage and DataStorage:getDataDir() or nil
     if type(data_dir) == "string" and data_dir ~= "" then
-        local file = io.open(data_dir .. "/crash.log", "rb")
-        if file then
-            local contents = file:read("*a") or ""
-            file:close()
-            return contents
-        end
+        local contents = read_log_tail(data_dir .. "/crash.log")
+        if contents then return contents end
     end
     local root = app.daemon:koreader_root()
     if type(root) ~= "string" or root == "" then return "" end
-    local file = io.open(root .. "/crash.log", "rb")
-    if not file then return "" end
-    local contents = file:read("*a") or ""
-    file:close()
-    return contents
+    return read_log_tail(root .. "/crash.log") or ""
 end
 
 local function android_companion_log(app)
     if not app.daemon:is_android() then return "" end
-    local file = io.open(app.daemon:state_home() .. "/android-companion.log", "rb")
-    if not file then return "" end
-    local contents = file:read("*a") or ""
-    file:close()
-    return contents
+    return read_log_tail(app.daemon:state_home() .. "/android-companion.log") or ""
 end
 
 local function without_dhcpd_lines(log)
-    return (log:gsub("[^\r\n]*[dD][hH][cC][pP][dD][^\r\n]*\r?\n?", ""))
+    return (log:gsub("[^\n]+\n?", function(line)
+        if line:lower():find("dhcpd", 1, true) then return "" end
+        return line
+    end))
 end
 
 local function issue_body(description, app, username, uploaded_zenpm_log_url, uploaded_crash_log_url, inline_zenpm_log, inline_crash_log)
@@ -247,56 +256,55 @@ function Reporter:ask_username(app, title, description)
     show_input_dialog(dialog)
 end
 
+local function send_report(app, title, description, username)
+    local ok_crash, crash_log = pcall(koreader_crash_log, app)
+    if not ok_crash then crash_log = "" end
+    local home = app.daemon:state_home()
+    local zenpm_log = read_log_tail(home .. "/ZenPM.log")
+    if not zenpm_log or zenpm_log == "" then
+        zenpm_log = "ZenPM log unavailable"
+    end
+    local ok_companion, companion_log = pcall(android_companion_log, app)
+    if ok_companion and companion_log ~= "" then
+        zenpm_log = zenpm_log .. "\n\nAndroid companion log:\n" .. companion_log
+    end
+    zenpm_log = without_dhcpd_lines(zenpm_log)
+    crash_log = without_dhcpd_lines(crash_log)
+
+    local function upload_log(log)
+        local called, uploaded, response = pcall(app.client.request, app.client, "POST", UPLOAD_URL, { log = log }, REPORT_TIMEOUT)
+        if called and uploaded then return log_url(response) end
+    end
+    local uploaded_zenpm_log_url = upload_log(zenpm_log)
+    local uploaded_crash_log_url = crash_log ~= "" and upload_log(crash_log) or nil
+    local inline_log_limit = crash_log ~= "" and math.floor(MAX_INLINE_LOG / 2) or MAX_INLINE_LOG
+    local inline_zenpm_log = truncate_utf8_bytes(zenpm_log, inline_log_limit, "\n...[truncated]")
+    local inline_crash_log = truncate_utf8_bytes(crash_log, inline_log_limit, "\n...[truncated]")
+    local body = issue_body(description, app, username, uploaded_zenpm_log_url, uploaded_crash_log_url, inline_zenpm_log, inline_crash_log)
+    body = truncate_utf8_bytes(body, MAX_BODY, "\n...[truncated]")
+    local report_title = truncate_utf8_bytes("[BUG] " .. title, MAX_TITLE + 6)
+    local labels = { "bug" }
+    if app.state.beta_updates then
+        table.insert(labels, "beta")
+    end
+    return app.client:request("POST", PROXY_URL, {
+        title = report_title,
+        body = body,
+        labels = labels,
+    }, REPORT_TIMEOUT)
+end
+
 function Reporter:submit(app, title, description, username)
     Modals.status(_("Submitting report…"))
     UIManager:forceRePaint()
     UIManager:nextTick(function()
         UIManager:nextTick(function()
-            local crash_log = koreader_crash_log(app)
-            local ok_log, zenpm_log = app.client:get_log(5000)
-            if not ok_log or type(zenpm_log) ~= "string" or zenpm_log == "" then
-                zenpm_log = "ZenPM log unavailable: " .. tostring(zenpm_log or "unknown error")
-            end
-            local companion_log = android_companion_log(app)
-            if companion_log ~= "" then
-                zenpm_log = zenpm_log .. "\n\nAndroid companion log:\n" .. companion_log
-            end
-            zenpm_log = without_dhcpd_lines(zenpm_log)
-            crash_log = without_dhcpd_lines(crash_log)
-
-            local uploaded_zenpm_log_url
-            local uploaded, upload_response = app.client:request("POST", UPLOAD_URL, { log = zenpm_log }, REPORT_TIMEOUT)
-            if uploaded then
-                uploaded_zenpm_log_url = log_url(upload_response)
-            end
-            local uploaded_crash_log_url
-            if crash_log ~= "" then
-                uploaded, upload_response = app.client:request("POST", UPLOAD_URL, { log = crash_log }, REPORT_TIMEOUT)
-                if uploaded then
-                    uploaded_crash_log_url = log_url(upload_response)
-                end
-            end
-            local inline_log_limit = crash_log ~= "" and math.floor(MAX_INLINE_LOG / 2) or MAX_INLINE_LOG
-            local inline_zenpm_log = truncate_utf8_bytes(zenpm_log, inline_log_limit, "\n...[truncated]")
-            local inline_crash_log = truncate_utf8_bytes(crash_log, inline_log_limit, "\n...[truncated]")
-            local body = issue_body(description, app, username, uploaded_zenpm_log_url, uploaded_crash_log_url, inline_zenpm_log, inline_crash_log)
-            body = truncate_utf8_bytes(body, MAX_BODY, "\n...[truncated]")
-            local report_title = truncate_utf8_bytes("[BUG] " .. title, MAX_TITLE + 6)
-            local labels = { "bug" }
-            if app.state.beta_updates then
-                table.insert(labels, "beta")
-            end
-            local submitted, response, code = app.client:request("POST", PROXY_URL, {
-                title = report_title,
-                body = body,
-                labels = labels,
-            }, REPORT_TIMEOUT)
-            Modals.close_status()
-            if submitted then
-                local url = log_url(response) or "https://github.com/xZenLabs/zen-pm/issues"
-                Modals.notice(_("Bug report submitted!") .. "\n\n" .. url)
+            local called, submitted, response, code = pcall(send_report, app, title, description, username)
+            if called and submitted then
+                Modals.notice(_("Bug report submitted!") .. "\n\n" .. (log_url(response) or ISSUES_URL))
             else
-                Modals.info(_("Failed to submit report: ") .. tostring(response or code or _("unknown error")))
+                local detail = called and (response or code) or submitted
+                Modals.info(_("Failed to submit report: ") .. tostring(detail or _("unknown error")) .. "\n\n" .. ISSUES_URL)
             end
         end)
     end)

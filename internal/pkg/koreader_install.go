@@ -3,6 +3,8 @@ package pkg
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"image"
@@ -30,7 +32,7 @@ const (
 )
 
 func validKOReaderPluginName(name string) bool {
-	return filepath.Base(name) == name &&
+	return validKOReaderResourceID(name) &&
 		strings.HasSuffix(name, ".koplugin") &&
 		strings.TrimSuffix(name, ".koplugin") != ""
 }
@@ -52,7 +54,7 @@ func validKOReaderPatchFileName(name string) bool {
 	return strings.TrimSuffix(name, ".lua") != ""
 }
 
-var chmodInstallStage = os.Chmod
+var chmodInstallStage = (*os.Root).Chmod
 
 func genericKOReaderInstaller(entry *repo.CatalogEntry) string {
 	if !packageHasPlatform(entry, "koreader") {
@@ -78,27 +80,54 @@ func (m *Manager) nativeKOReaderInstaller(entry *repo.CatalogEntry, override str
 	return genericKOReaderInstaller(entry)
 }
 
-// installGenericKOReader performs the work of the repository's generic shell
+// fetchedAsset is a package asset downloaded to a temporary file.
+type fetchedAsset struct {
+	name string
+	file *os.File
+}
+
+// close removes the temporary file. It accepts a nil asset.
+func (a *fetchedAsset) close() {
+	if a == nil {
+		return
+	}
+	_ = a.file.Close()
+	_ = os.Remove(a.file.Name())
+}
+
+// fetchGenericKOReaderAsset downloads the asset a generic KOReader installer
+// needs, stopping if ctx is cancelled. The caller closes the result.
+func (m *Manager) fetchGenericKOReaderAsset(ctx context.Context, entry *repo.CatalogEntry, override, releaseTag string, directGitHub bool) (*fetchedAsset, error) {
+	assetName, assetURL, err := m.resolveInstallAssetURL(ctx, entry, override, releaseTag, directGitHub)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(m.st.TmpDir, "koreader-asset-*")
+	if err != nil {
+		return nil, err
+	}
+	asset := &fetchedAsset{name: assetName, file: file}
+	if err := m.repos.FetchPackageFileContext(ctx, entry, assetURL, file); err != nil {
+		asset.close()
+		return nil, fmt.Errorf("fetch %s: %w", assetURL, err)
+	}
+	return asset, nil
+}
+
+// applyGenericKOReader performs the work of the repository's generic shell
 // installers in-process, so it does not depend on curl, wget, or BusyBox.
-func (m *Manager) installGenericKOReader(entry *repo.CatalogEntry, override, releaseTag, kind string, directGitHub bool) (string, string, error) {
-	assetName, assetURL, err := m.resolveInstallAssetURL(entry, override, releaseTag, directGitHub)
-	if err != nil {
-		return "", "", err
+func (m *Manager) applyGenericKOReader(entry *repo.CatalogEntry, kind string, fetched *fetchedAsset) (string, string, error) {
+	if fetched == nil {
+		return "", "", fmt.Errorf("install %s: asset was not downloaded", entry.ID)
 	}
-	asset, err := os.CreateTemp(m.st.TmpDir, "koreader-asset-*")
-	if err != nil {
-		return "", "", err
-	}
-	defer os.Remove(asset.Name())
-	defer asset.Close()
-	if err := m.repos.FetchPackageFile(entry, assetURL, asset); err != nil {
-		return "", "", fmt.Errorf("fetch %s: %w", assetURL, err)
-	}
+	assetName, asset := fetched.name, fetched.file
 	root, err := m.koreaderRoot()
 	if err != nil {
 		return "", "", err
 	}
-
 	switch kind {
 	case genericPluginInstaller:
 		version, path, err := m.installKOReaderPlugin(entry, root, assetName, asset)
@@ -124,7 +153,7 @@ func (m *Manager) installGenericKOReader(entry *repo.CatalogEntry, override, rel
 	}
 }
 
-func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, releaseTag string, directGitHub bool) (string, string, error) {
+func (m *Manager) resolveInstallAssetURL(ctx context.Context, entry *repo.CatalogEntry, override, releaseTag string, directGitHub bool) (string, string, error) {
 	assetName := m.installAssetName(entry, override)
 	assetURL := ""
 	if assetName == "" {
@@ -134,7 +163,7 @@ func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, rel
 		assetName = ".koplugin.zip"
 	}
 	if directGitHub && !isDirectKOReaderAssetPackage(entry) {
-		_, asset, err := releases.ResolveGitHubReleaseAsset(entry.Source, releaseTag, assetName)
+		_, asset, err := releases.ResolveGitHubReleaseAssetContext(ctx, entry.Source, releaseTag, assetName)
 		if err != nil {
 			return "", "", err
 		}
@@ -154,7 +183,7 @@ func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, rel
 		}
 	}
 	if assetURL == "" && usesSourcePackage(entry) && strings.TrimSpace(releaseTag) != "" && strings.TrimSpace(entry.VersionsURL) != "" {
-		items, err := releases.FetchVersions(entry.VersionsURL)
+		items, err := releases.FetchVersionsContext(ctx, entry.VersionsURL)
 		if err != nil {
 			return "", "", err
 		}
@@ -181,7 +210,7 @@ func (m *Manager) resolveInstallAssetURL(entry *repo.CatalogEntry, override, rel
 		if versionsURL == "" {
 			return "", "", fmt.Errorf("package %q has no versions metadata", entry.ID)
 		}
-		_, releaseAsset, err := releases.ResolveVersionsAsset(versionsURL, releaseTag, assetName)
+		_, releaseAsset, err := releases.ResolveVersionsAssetContext(ctx, versionsURL, releaseTag, assetName)
 		if err != nil {
 			return "", "", err
 		}
@@ -281,25 +310,24 @@ func (m *Manager) installKOReaderPlugin(entry *repo.CatalogEntry, root, assetNam
 	} else if strings.HasSuffix(archiveRoot, ".koplugin") {
 		name = archiveRoot
 	}
+	if existingRoot != nil {
+		name = filepath.Base(existingRoot.path)
+	}
 	if !validKOReaderPluginName(name) {
 		return "", "", fmt.Errorf("invalid KOReader plugin directory %q", name)
 	}
 	destination := filepath.Join(pluginsDir, name)
-	if existingRoot != nil {
-		destination = existingRoot.path
-	}
-	if len(identityPluginDirs) > 0 {
+	// A lone module name may only be a guess from the asset name, so the archive
+	// root decides the directory. Only aliased packages have a strict identity.
+	if len(koreaderPluginModules(entry)) > 1 {
 		if err := validateKOReaderPluginIdentityPath(entry, identityPluginDirs, destination); err != nil {
 			return "", "", err
 		}
-	} else if filepath.Clean(filepath.Dir(destination)) != filepath.Clean(pluginsDir) {
-		return "", "", fmt.Errorf("invalid KOReader plugin path %q", destination)
 	}
-	if err := replaceTree(sourceDir, destination); err != nil {
+	if err := replaceTree(sourceDir, pluginsDir, name); err != nil {
 		return "", "", err
 	}
-	_ = os.RemoveAll(filepath.Join(destination, "__MACOSX"))
-	version, _ := koreaderPluginVersion(destination)
+	version, _ := koreaderPluginVersion(pluginsDir, name)
 	return version, destination, nil
 }
 
@@ -369,10 +397,9 @@ func (m *Manager) installKOReaderPatch(entry *repo.CatalogEntry, root, assetName
 	}
 	defer os.RemoveAll(stage)
 	destination := filepath.Join(patchesDir, entry.ID)
-	if err := replaceTree(sourceDir, destination); err != nil {
+	if err := replaceTree(sourceDir, patchesDir, entry.ID); err != nil {
 		return "", err
 	}
-	_ = os.RemoveAll(filepath.Join(destination, "__MACOSX"))
 	return destination, nil
 }
 
@@ -404,10 +431,9 @@ func (m *Manager) installKOReaderFont(entry *repo.CatalogEntry, root, assetName 
 	if !pathWithinRoot(root, destination) {
 		return "", fmt.Errorf("invalid KOReader font path %q", destination)
 	}
-	if err := replaceTree(sourceDir, destination); err != nil {
+	if err := replaceTree(sourceDir, fontsDir, directory); err != nil {
 		return "", fmt.Errorf("install font directory: %w", err)
 	}
-	_ = os.RemoveAll(filepath.Join(destination, "__MACOSX"))
 	return destination, nil
 }
 
@@ -590,11 +616,7 @@ func removeKOReaderPlugin(root, name string) error {
 	if !validKOReaderPluginName(name) {
 		return fmt.Errorf("invalid KOReader plugin name %q", name)
 	}
-	destination := filepath.Join(pluginsDir, name)
-	if filepath.Clean(filepath.Dir(destination)) != filepath.Clean(pluginsDir) {
-		return fmt.Errorf("invalid KOReader plugin path %q", destination)
-	}
-	return removeKOReaderPluginPath(destination)
+	return removeKOReaderPluginPath(pluginsDir, name)
 }
 
 func (m *Manager) removeTrackedKOReaderPlugin(pluginPath string) error {
@@ -606,11 +628,17 @@ func (m *Manager) removeTrackedKOReaderPlugin(pluginPath string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateKOReaderPluginParent(pluginDirs, pluginPath); err != nil {
+		return err
+	}
+	return removeKOReaderPluginPath(filepath.Dir(pluginPath), filepath.Base(pluginPath))
+}
+
+func validateKOReaderPluginParent(pluginDirs []string, pluginPath string) error {
 	for _, pluginDir := range pluginDirs {
-		if filepath.Clean(filepath.Dir(pluginPath)) != filepath.Clean(pluginDir) {
-			continue
+		if filepath.Clean(filepath.Dir(pluginPath)) == filepath.Clean(pluginDir) {
+			return nil
 		}
-		return removeKOReaderPluginPath(pluginPath)
 	}
 	return fmt.Errorf("tracked KOReader plugin path is outside the plugins directories: %q", pluginPath)
 }
@@ -624,9 +652,18 @@ func (m *Manager) removeResolvedKOReaderPlugin(entry *repo.CatalogEntry) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(trackedPath) != "" {
+	trackedPath = strings.TrimSpace(trackedPath)
+	if trackedPath != "" && len(koreaderPluginModules(entry)) > 1 {
 		if err := validateKOReaderPluginIdentityPath(entry, pluginDirs, trackedPath); err != nil {
 			return err
+		}
+	} else if trackedPath != "" {
+		// A lone module name may only be a guess, so the recorded path wins.
+		if err := validateKOReaderPluginParent(pluginDirs, trackedPath); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(trackedPath); !os.IsNotExist(err) {
+			return m.removeTrackedKOReaderPlugin(trackedPath)
 		}
 	}
 	found, err := findKOReaderPluginIdentityRoot(entry, pluginDirs)
@@ -636,28 +673,35 @@ func (m *Manager) removeResolvedKOReaderPlugin(entry *repo.CatalogEntry) error {
 	if found == nil {
 		return nil
 	}
-	return removeKOReaderPluginPath(found.path)
+	return removeKOReaderPluginPath(filepath.Dir(found.path), filepath.Base(found.path))
 }
 
-func removeKOReaderPluginPath(path string) error {
-	info, err := os.Lstat(path)
+func removeKOReaderPluginPath(directory, name string) error {
+	// An older installer could leave a tracked directory named just ".koplugin".
+	if name != ".koplugin" && !validKOReaderPluginName(name) {
+		return fmt.Errorf("invalid KOReader plugin name %q", name)
+	}
+	root, err := os.OpenRoot(directory)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("inspect KOReader plugin path %s: %w", path, err)
+		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		if err := os.Remove(path); err != nil {
-			return fmt.Errorf("unlink KOReader plugin %s: %w", path, err)
-		}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if os.IsNotExist(err) {
 		return nil
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("KOReader plugin path conflict at %s", path)
+	if err != nil {
+		return fmt.Errorf("inspect KOReader plugin %s: %w", name, err)
 	}
-	if err := os.RemoveAll(path); err != nil {
-		return fmt.Errorf("remove KOReader plugin %s: %w", path, err)
+	if !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("KOReader plugin path conflict at %s", name)
+	}
+	// RemoveAll unlinks a symlink without removing its target.
+	if err := root.RemoveAll(name); err != nil {
+		return fmt.Errorf("remove KOReader plugin %s: %w", name, err)
 	}
 	return nil
 }
@@ -850,7 +894,7 @@ func pathWithinRoot(root, path string) bool {
 }
 
 func validKOReaderResourceID(id string) bool {
-	return filepath.IsLocal(id) && filepath.Base(id) == id
+	return id != "." && filepath.IsLocal(id) && filepath.Base(id) == id && !strings.ContainsAny(id, "\\\x00")
 }
 
 func pluginTrackingName(entry *repo.CatalogEntry, assetName string) string {
@@ -900,6 +944,11 @@ func extractZip(asset *os.File, destination string) error {
 	if err != nil {
 		return fmt.Errorf("read ZIP archive: %w", err)
 	}
+	root, err := os.OpenRoot(destination)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, file := range reader.File {
 		entryName := strings.TrimPrefix(file.Name, "./")
 		if file.FileInfo().IsDir() {
@@ -909,9 +958,8 @@ func extractZip(asset *os.File, destination string) error {
 		if err != nil {
 			return fmt.Errorf("ZIP contains unsafe path %q: %w", file.Name, err)
 		}
-		path := filepath.Join(destination, name)
 		if file.FileInfo().IsDir() {
-			if err := os.MkdirAll(path, 0755); err != nil {
+			if err := root.MkdirAll(name, 0755); err != nil {
 				return err
 			}
 			continue
@@ -919,7 +967,7 @@ func extractZip(asset *os.File, destination string) error {
 		if file.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("ZIP contains unsupported symlink %q", file.Name)
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			return err
 		}
 		input, err := file.Open()
@@ -930,7 +978,7 @@ func extractZip(asset *os.File, destination string) error {
 		if mode == 0 {
 			mode = 0644
 		}
-		output, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+		output, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		if err == nil {
 			_, err = io.Copy(output, input)
 			closeErr := output.Close()
@@ -946,43 +994,59 @@ func extractZip(asset *os.File, destination string) error {
 	return nil
 }
 
-func replaceTree(source, destination string) error {
-	stage, err := os.MkdirTemp(filepath.Dir(destination), ".zenpm-install-*")
+// Keep the parent separate from the package-provided name. All changes,
+// including rollback, are relative to the same open directory.
+func replaceTree(source, directory, name string) error {
+	if !validKOReaderResourceID(name) {
+		return fmt.Errorf("invalid install directory name %q", name)
+	}
+	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer root.Close()
+	stage := ".zenpm-install-" + rand.Text()
+	if err := root.Mkdir(stage, 0700); err != nil {
+		return err
+	}
+	defer root.RemoveAll(stage)
 	// PocketBook's storage mount does not support changing Unix mode bits.
-	if err := chmodInstallStage(stage, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
+	if err := chmodInstallStage(root, stage, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
+	if err := copyTree(source, root, stage); err != nil {
+		return err
+	}
+
 	backup := stage + ".backup"
-
-	if err := copyTree(source, stage); err != nil {
-		return err
-	}
-
 	hadDestination := false
-	if err := os.Rename(destination, backup); err != nil {
+	if err := root.Rename(name, backup); err != nil {
 		if !os.IsNotExist(err) {
 			return err
 		}
 	} else {
 		hadDestination = true
 	}
-	if err := os.Rename(stage, destination); err != nil {
+	if err := root.Rename(stage, name); err != nil {
 		if hadDestination {
-			if restoreErr := os.Rename(backup, destination); restoreErr != nil {
+			if restoreErr := root.Rename(backup, name); restoreErr != nil {
 				return fmt.Errorf("replace tree: %v; restore previous tree: %w", err, restoreErr)
 			}
 		}
 		return err
 	}
-	_ = os.RemoveAll(backup)
+	if hadDestination {
+		_ = root.RemoveAll(backup)
+	}
 	return nil
 }
 
-func copyTree(source, destination string) error {
+func copyTree(source string, parent *os.Root, stage string) error {
+	destination, err := parent.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	defer destination.Close()
 	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -993,10 +1057,18 @@ func copyTree(source, destination string) error {
 			return err
 		}
 
-		target := filepath.Join(destination, rel)
-
+		// Omit archive metadata before publishing the new tree.
+		if rel == "__MACOSX" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if entry.IsDir() {
-			return os.MkdirAll(target, 0755)
+			return destination.MkdirAll(rel, 0755)
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("unsupported install file %q", rel)
 		}
 
 		info, err := entry.Info()
@@ -1010,9 +1082,9 @@ func copyTree(source, destination string) error {
 		}
 		defer input.Close()
 
-		output, err := os.OpenFile(
-			target,
-			os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
+		output, err := destination.OpenFile(
+			rel,
+			os.O_CREATE|os.O_EXCL|os.O_WRONLY,
 			info.Mode().Perm(),
 		)
 		if err != nil {

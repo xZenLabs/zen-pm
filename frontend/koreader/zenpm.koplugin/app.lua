@@ -62,46 +62,16 @@ local function log_update_failure(app, detail)
     end
 end
 
--- Persist UI preferences in our own config file inside
--- the ZenPM state dir, kept separate from KOReader's global settings.
-local config_settings = nil
+-- UI preferences live in ZenPM's own config file (zenpm_settings).
+local Settings = require("zenpm_settings")
+App.load_setting = Settings.load
+App.save_setting = Settings.save
+App.consume_reopen_after_restart = Settings.consume_reopen_after_restart
 
-local function open_config()
-    if config_settings then return config_settings end
-    local ok_ls, LuaSettings = pcall(require, "luasettings")
-    if not (ok_ls and LuaSettings) then return nil end
-    local ok_home, home = pcall(function() return Daemon:state_home() end)
-    if not (ok_home and type(home) == "string" and home ~= "") then return nil end
-    local ok_open, settings = pcall(function()
-        return LuaSettings:open(home .. "/config.lua")
-    end)
-    if not ok_open or not settings then return nil end
-    config_settings = settings
-    return config_settings
-end
-
-function App.load_setting(key, default)
-    local settings = open_config()
-    if not settings then return default end
-    local value = settings:readSetting(key)
-    if value == nil then return default end
-    return value
-end
-
-function App.save_setting(key, value)
-    local settings = open_config()
-    if not settings then return end
-    settings:saveSetting(key, value)
-    settings:flush()
-end
-
-function App.consume_reopen_after_restart()
-    if not App.load_setting("reopen_after_restart", false) then return false end
-    App.save_setting("reopen_after_restart", false)
-    return true
-end
+local font_restart_pending = false
 
 function App:defer_font_uninstall(pkg, asset)
+    font_restart_pending = true
     local pending = App.load_setting("pending_font_uninstalls", {})
     if type(pending) ~= "table" then pending = {} end
     local id = pkg and pkg.id
@@ -117,7 +87,7 @@ function App:defer_font_uninstall(pkg, asset)
 end
 
 function App:finish_deferred_font_uninstalls()
-    if not self.backend_ready then return end
+    if font_restart_pending or not self.backend_ready then return end
     local pending = App.load_setting("pending_font_uninstalls", {})
     if type(pending) ~= "table" or #pending == 0 then return end
 
@@ -264,10 +234,12 @@ function App:run_update_task(task, trap_widget, on_done, force_in_process, timeo
     -- Forking with live EGL state aborts KOReader on SDL/Wayland desktop.
     -- Android's JNI-backed runtime can likewise exit without returning the
     -- updater result to Trapper. Kobo self-updates can fail before entering
-    -- the updater when forked, so keep them in the parent process too.
+    -- the updater when forked, and the macOS emulator can return no result.
+    -- Keep the local installation step in process on those platforms.
     if force_in_process
         or self.daemon:is_android()
         or self.daemon:detect_platform() == "kobo"
+        or (self.daemon:detect_platform() == "host" and jit and jit.os == "OSX")
         or is_sdl_wayland_desktop() then
         run_in_process()
         return
@@ -916,7 +888,6 @@ function App:installed_update_count()
 end
 
 function App:queue_all_updates()
-    if self.state.queue_running then return end
     local queued = {}
     local added = 0
     local kindle_only_added = false
@@ -925,14 +896,15 @@ function App:queue_all_updates()
     end
     local packages = Models.installed_packages(self.state.packages)
     local function finish()
-        if added > 0 and self.state.advanced then
+        local running = self.state.queue_running
+        if added > 0 and (self.state.advanced or running) then
             local notice = _("Added to Queue")
             if kindle_only_added then
                 notice = notice .. "\n" .. _([[This will install as a "book" on the Kindle homescreen.]])
             end
             Modals.info_for(notice, Constants.PACKAGE_NOTICE_SECONDS)
         end
-        refresh_after_queue_change(self, not self.state.advanced)
+        refresh_after_queue_change(self, not self.state.advanced and not running)
     end
     local add_next
     add_next = function(index)
@@ -1028,10 +1000,6 @@ function App:queue_entry_for(pkg, action, asset, opts)
 end
 
 function App:queue_package_action(pkg, action, asset, opts)
-    if self.state.queue_running then
-        Modals.info(_("Queue is running. Please wait."))
-        return false
-    end
     opts = opts or {}
     local open_queue = not self.state.advanced and not opts.silent
     if action == "update" and is_zenpm_package(pkg) then
@@ -1073,6 +1041,9 @@ function App:queue_package_action(pkg, action, asset, opts)
         Modals.info(_("Package has no id."))
         return false
     end
+    if self.state.queue_running then
+        return self:add_to_running_queue(entry, opts)
+    end
     for index, queued in ipairs(self.state.queue) do
         if queued.key == entry.key then
             self.state.queue[index] = entry
@@ -1092,10 +1063,6 @@ function App:queue_package_action(pkg, action, asset, opts)
 end
 
 function App:queue_self_update(pkg, opts)
-    if self.state.queue_running then
-        Modals.info(_("Queue is running. Please wait."))
-        return false
-    end
     opts = opts or {}
     local id = pkg and (pkg.id or pkg.name)
     if not id then return false end
@@ -1111,6 +1078,9 @@ function App:queue_self_update(pkg, opts)
         self_update = not reinstall,
         self_reinstall = reinstall,
     }
+    if self.state.queue_running then
+        return self:add_to_running_queue(entry, opts)
+    end
     for index, queued in ipairs(self.state.queue) do
         if queued.key == entry.key then
             self.state.queue[index] = entry
@@ -1123,6 +1093,75 @@ function App:queue_self_update(pkg, opts)
         Modals.info_for(queue_notice(pkg, entry.action), Constants.PACKAGE_NOTICE_SECONDS)
     end
     refresh_after_queue_change(self, open_queue)
+    return true
+end
+
+-- While the queue runs, a new action joins it instead of waiting: it runs
+-- after the actions already waiting, before a ZenPM self-update (which
+-- restarts ZenPM). If the queue is already finishing, it runs in a new pass
+-- once the queue has finished.
+function App:add_to_running_queue(entry, opts)
+    opts = opts or {}
+    local function already_running(batch)
+        local running = batch and not batch.finishing and batch.operations[batch.index]
+        if running and running.key == entry.key then
+            Modals.info_for(string.format(_("%s is already in progress."), entry.name or _("Package")),
+                Constants.PACKAGE_NOTICE_SECONDS)
+            return true
+        end
+    end
+    if already_running(self.active_batch) then return false end
+
+    local function join(live)
+        if not live or live.finishing or live.stop_requested then
+            entry.auto_queued = true
+            if self.state.queue_running then
+                -- The queue's finish runs it.
+                self.queue_rerun = true
+            else
+                -- The queue finished while this waited for its asset.
+                self:confirm_queue(function(queued) return queued.auto_queued end)
+            end
+            return
+        end
+        local operations = live.operations
+        for index = live.index + 1, #operations do
+            if operations[index].key == entry.key then
+                operations[index] = entry
+                return
+            end
+        end
+        local at = #operations + 1
+        if not (entry.self_update or entry.self_reinstall) then
+            for index = live.index + 1, #operations do
+                if operations[index].self_update or operations[index].self_reinstall then
+                    at = index
+                    break
+                end
+            end
+        end
+        table.insert(operations, at, entry)
+        -- The banner counts the queue's actions.
+        App.repaint_package_progress(self)
+    end
+    self:prepare_queue_assets({ entry }, 1, function()
+        -- The queue may have advanced while the build picker was open.
+        local live = self.active_batch
+        if already_running(live) then return end
+        local at = #self.state.queue + 1
+        for index, queued in ipairs(self.state.queue) do
+            if queued.key == entry.key then
+                at = index
+                break
+            end
+        end
+        self.state.queue[at] = entry
+        join(live)
+        if not opts.silent then
+            Modals.info_for(queue_notice(entry.pkg, entry.action), Constants.PACKAGE_NOTICE_SECONDS)
+        end
+        self:refresh()
+    end, function() end)
     return true
 end
 
@@ -1435,7 +1474,8 @@ function App:prompt_installed_icon_packs(operations, on_done)
     local zen_pkg = Models.find_package(self.state.packages, "zen-ui")
     local zen = zen_pkg and not self:package_disabled(zen_pkg)
         and koreader_plugin_instance(zen_pkg) or nil
-    local IconPacks = package.loaded["common/icon_packs"]
+    -- ZenOS 5.0 module name, then the one earlier releases use.
+    local IconPacks = package.loaded["common/ui/icons/icon_packs"] or package.loaded["common/icon_packs"]
     if not (zen and type(zen.config) == "table" and type(zen.saveConfig) == "function"
         and type(IconPacks) == "table" and type(IconPacks.scan) == "function") then
         return false
@@ -1520,8 +1560,8 @@ function App:show_queue()
     self:refresh()
 end
 
+-- The queue page can be left while the queue runs: it runs in the background.
 function App:close_queue()
-    if self.state.queue_running then return end
     local origin = self.state.queue_origin or {}
     self.state.queue_origin = nil
     self.state.page = origin.page or "home"
@@ -1627,11 +1667,30 @@ function App:show_queue_entry_modify(entry)
     })
 end
 
+-- Counts the actions a batch cancelled or, once the queue was cancelled,
+-- never ran. All of them are still queued.
+function App.queue_cancelled_count(batch)
+    local count = #(batch.cancelled or {})
+    if batch.stop_requested and type(batch.operations) == "table" and batch.index then
+        count = count + math.max(0, #batch.operations - batch.index + 1)
+    end
+    return count
+end
+
 function App:queue_result_text(batch)
     local succeeded = #batch.succeeded
     local failed = #batch.failed
-    if failed == 0 then
+    local cancelled = App.queue_cancelled_count(batch)
+    if failed == 0 and cancelled == 0 then
         return string.format(_("Queue completed: %d succeeded."), succeeded)
+    end
+    local summary
+    if cancelled == 0 then
+        summary = string.format(_("Queue completed: %d succeeded, %d failed."), succeeded, failed)
+    elseif batch.stop_requested then
+        summary = string.format(_("Queue cancelled: %d succeeded, %d failed, %d cancelled."), succeeded, failed, cancelled)
+    else
+        summary = string.format(_("Queue completed: %d succeeded, %d failed, %d cancelled."), succeeded, failed, cancelled)
     end
     local failures = {}
     for _i, failure in ipairs(batch.failed) do
@@ -1643,8 +1702,10 @@ function App:queue_result_text(batch)
         end
         table.insert(failures, name .. ": " .. detail)
     end
-    return string.format(_("Queue completed: %d succeeded, %d failed."), succeeded, failed)
-        .. "\n\n" .. table.concat(failures, "\n\n")
+    if cancelled > 0 then
+        table.insert(failures, _("Cancelled actions are still in the queue."))
+    end
+    return summary .. "\n\n" .. table.concat(failures, "\n\n")
 end
 
 function App:refresh_queue_package_state()
@@ -1653,31 +1714,101 @@ function App:refresh_queue_package_state()
     self.state.packages = packages
     local installed = Models.installed_packages(packages)
     self.state.installed_packages = installed
+    -- The queue page lists installed packages behind it. Any other page the
+    -- reader moved to while the queue ran is reloaded when the queue ends.
+    if self.state.page ~= "queue" then return end
     local visible = Models.visible_installed_packages(
         installed, self.state.filters.installed, self.state.installed_folder, self.state.show_kindle_scriptlets)
     self.state.visible_packages = self:sorted_packages(
         self.state.installed_folder and "installed_images" or "installed", visible)
 end
 
+-- The queue page closes when the queue finishes, but only if it is the page
+-- on screen: the reader may have moved on while the queue ran.
+local function leave_queue_page(app)
+    if app.state.page == "queue" then app:close_queue() end
+end
+
+local function install_running(state)
+    local progress = state and state.package_progress
+    return state and (state.queue_running or progress and progress.op.action ~= "check")
+end
+
+-- Closing ZenPM stops the Android backend, but not while the queue runs on
+-- it: that waits until the queue is done.
+function App:stop_backend_if_idle()
+    if self.view or install_running(self.state) then return end
+    App.restore_koreader_exit(self)
+    if self.release_when_idle then
+        self.release_when_idle()
+        self.release_when_idle = nil
+    end
+    if not self.stop_backend_when_idle then return end
+    self.stop_backend_when_idle = nil
+    if self.daemon and type(self.daemon.is_android) == "function" and self.daemon:is_android() then
+        self.daemon:stop_standalone_backend()
+        self.backend_ready = false
+    end
+end
+
+-- Runs what waited for the queue to end: stopping the Android backend and a
+-- restart asked for while it ran. Returns true when KOReader restarts.
+function App:after_queue()
+    App.stop_backend_if_idle(self)
+    local restart = self.restart_after_queue
+    if not restart then return false end
+    self.restart_after_queue = nil
+    App.restart_koreader(self, restart.reopen)
+    return true
+end
+
 function App:finish_queue_batch(batch)
+    App.clear_package_progress(self)
     self:refresh_queue_package_state()
 
     local function finish()
         local result = self:queue_result_text(batch)
         if batch.warning then result = result .. "\n\n" .. batch.warning end
-        local queue_completed = #batch.failed == 0
+        local queue_completed = #batch.failed == 0 and App.queue_cancelled_count(batch) == 0
+        local on_queue_page = self.state.page == "queue"
         self.state.queue_running = false
+        if self.active_batch == batch then self.active_batch = nil end
+        -- Actions that came in as the queue was finishing run now.
+        if self.queue_rerun then
+            self.queue_rerun = nil
+            UIManager:nextTick(function()
+                self:confirm_queue(function(entry) return entry.auto_queued end)
+                -- Nothing started (e.g. offline): the queue is done.
+                if not self.state.queue_running then App.after_queue(self) end
+            end)
+        else
+            if self.restart_after_queue and not queue_completed then
+                -- Something failed: say what before restarting, in the
+                -- restart prompt below.
+                self.restart_after_queue = nil
+                batch.prompt_restart = true
+            end
+            if App.after_queue(self) then return end
+        end
+        if not on_queue_page and self.view then
+            -- The reader browsed on while the queue ran: show what changed.
+            self:reload_current_page()
+        end
         self:refresh()
         if batch.prompt_restart then
             Modals.restart_koreader(result .. "\n\n" .. _("Restart KOReader to apply the changes."), function(reopen_after_restart)
                 self:restart_koreader(reopen_after_restart)
             end, queue_completed and function()
-                self:close_queue()
+                leave_queue_page(self)
             end or nil)
         else
             if queue_completed then
-                self:close_queue()
-                self:reload_current_page()
+                if on_queue_page then
+                    leave_queue_page(self)
+                    self:reload_current_page()
+                end
+                Modals.notice(result)
+            elseif #batch.failed == 0 then
                 Modals.notice(result)
             else
                 Modals.confirm(result, nil, function() end)
@@ -1701,19 +1832,62 @@ function App:finish_queue_batch(batch)
     finish_prompts(1)
 end
 
+local function record_cancelled(batch, entry)
+    batch.cancelled = batch.cancelled or {}
+    table.insert(batch.cancelled, entry)
+end
+
+-- True while ZenPM is closed and a book is open: an action that closes the
+-- book must not do so under the reader.
+local function book_open_without_zenpm(app)
+    return not app.view and require("apps/reader/readerui").instance ~= nil
+end
+
+-- A queued update must leave the reader's book open while ZenPM is hidden.
+-- Nothing has started yet, so cancellation is entirely local.
+local function wait_for_book(self, op, batch, start)
+    local function retry()
+        if op.cancel_requested or (type(batch) == "table" and batch.stop_requested) then
+            self.busy = false
+            op.cancelled = true
+            if op.on_result then
+                op.on_result(false, _("Cancelled."), op)
+            end
+            return
+        end
+        if not book_open_without_zenpm(self) then
+            op.waiting_for_book = nil
+            start()
+            return
+        end
+        if not op.waiting_for_book then
+            op.waiting_for_book = true
+            App.repaint_package_progress(self)
+        end
+        UIManager:scheduleIn(Constants.BOOK_CLOSE_WAIT_SECONDS or 5, retry)
+    end
+
+    retry()
+end
+
 function App:run_next_queue_operation(batch)
     local entry = batch.operations[batch.index]
-    if not entry then
+    -- A cancelled queue leaves the actions it did not run queued.
+    if not entry or batch.stop_requested then
+        -- Actions added from now on wait for a new pass.
+        batch.finishing = true
         self:finish_queue_batch(batch)
         return
     end
     local position = batch.index
     if entry.self_update or entry.self_reinstall then
-        local function complete(succeeded, detail)
+        local function complete(succeeded, detail, cancelled)
             if succeeded then
                 self:remove_queue_entry(entry)
                 table.insert(batch.succeeded, entry)
                 batch.prompt_restart = detail ~= nil
+            elseif cancelled then
+                record_cancelled(batch, entry)
             else
                 table.insert(batch.failed, { entry = entry, detail = detail })
             end
@@ -1724,10 +1898,11 @@ function App:run_next_queue_operation(batch)
         end
         if entry.self_reinstall then
             self:run_package_action(entry.pkg, "uninstall", nil, nil, {
+                batch = batch,
                 status_prefix = string.format(_("Queue %d/%d: "), position, #batch.operations),
-                on_result = function(succeeded, detail)
+                on_result = function(succeeded, detail, op)
                     if not succeeded then
-                        complete(false, detail)
+                        complete(false, detail, op and op.cancelled)
                         return
                     end
                     self:apply_update(entry.release, function(installed, version)
@@ -1735,12 +1910,24 @@ function App:run_next_queue_operation(batch)
                     end)
                 end,
             })
+        elseif book_open_without_zenpm(self) then
+            local op = {
+                id = entry.id, name = entry.name, action = "update",
+                on_result = function(ok, detail, result) complete(ok, detail, result.cancelled) end,
+            }
+            self.busy = true
+            App.set_package_progress(self, op, batch)
+            wait_for_book(self, op, batch, function()
+                self.busy = false
+                self:apply_update(complete)
+            end)
         else
             self:apply_update(complete)
         end
         return
     end
     self:run_package_action(entry.pkg, entry.action, entry.asset, nil, {
+        batch = batch,
         release = entry.release,
         settings_deleter = entry.settings_deleter,
         queue_entry = entry,
@@ -1761,6 +1948,8 @@ function App:run_next_queue_operation(batch)
                 if action_installs_package(entry.action) and Models.is_icon_pack_package(entry.pkg) then
                     batch.icon_pack_installed = true
                 end
+            elseif op and op.cancelled then
+                record_cancelled(batch, entry)
             else
                 table.insert(batch.failed, { entry = entry, detail = detail })
             end
@@ -1772,21 +1961,31 @@ function App:run_next_queue_operation(batch)
     })
 end
 
-function App:prepare_queue_assets(operations, index, on_ready)
+-- on_cancel runs when no build can be chosen; without it the queue stops.
+function App:prepare_queue_assets(operations, index, on_ready, on_cancel)
     local entry = operations[index]
+    local function give_up()
+        if on_cancel then
+            on_cancel()
+            return
+        end
+        self.state.queue_running = false
+        self.active_batch = nil
+        App.after_queue(self)
+        self:refresh()
+    end
     if not entry then
         on_ready()
         return
     end
     if entry.self_update or entry.self_reinstall or not action_installs_package(entry.action) or (entry.asset and entry.asset ~= "") then
-        self:prepare_queue_assets(operations, index + 1, on_ready)
+        self:prepare_queue_assets(operations, index + 1, on_ready, on_cancel)
         return
     end
 
     local ok, info = self.client:get_package_assets(entry.id)
     if not ok then
-        self.state.queue_running = false
-        self:refresh()
+        give_up()
         Modals.info(_("Could not determine which build to install: ") .. tostring(info))
         return
     end
@@ -1794,7 +1993,7 @@ function App:prepare_queue_assets(operations, index, on_ready)
         if type(info) == "table" and info.auto and info.auto ~= "" then
             entry.asset = info.auto
         end
-        self:prepare_queue_assets(operations, index + 1, on_ready)
+        self:prepare_queue_assets(operations, index + 1, on_ready, on_cancel)
         return
     end
 
@@ -1810,51 +2009,60 @@ function App:prepare_queue_assets(operations, index, on_ready)
                 text = label,
                 callback = function()
                     entry.asset = name
-                    self:prepare_queue_assets(operations, index + 1, on_ready)
+                    self:prepare_queue_assets(operations, index + 1, on_ready, on_cancel)
                 end,
             })
         end
     end
     if #rows == 0 then
-        self:prepare_queue_assets(operations, index + 1, on_ready)
+        self:prepare_queue_assets(operations, index + 1, on_ready, on_cancel)
         return
     end
     Modals.actions(_("Choose a build for ") .. package_title(entry.pkg, entry.id), rows, {
-        cancel_callback = function()
-            self.state.queue_running = false
-            self:refresh()
-        end,
+        cancel_callback = give_up,
     })
 end
 
-function App:confirm_queue()
+-- Runs the queue in the background: the queue page closes and a banner shows
+-- progress. only, when given, picks which queued actions run.
+function App:confirm_queue(only)
     if self.busy or self.state.queue_running or self:queue_count() == 0 then return end
+    local entries = {}
     for _i, entry in ipairs(self.state.queue) do
+        if not only or only(entry) then table.insert(entries, entry) end
+    end
+    if #entries == 0 then return end
+    for _i, entry in ipairs(entries) do
         if action_installs_package(entry.action) then
-            if NetworkMgr:willRerunWhenConnected(function() self:confirm_queue() end) then return end
+            if NetworkMgr:willRerunWhenConnected(function() self:confirm_queue(only) end) then return end
             break
         end
     end
     local operations = {}
-    for _i, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(entries) do
         if not entry.self_update and not entry.self_reinstall and entry.action == "uninstall" then table.insert(operations, entry) end
     end
-    for _i, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(entries) do
         if not entry.self_update and not entry.self_reinstall and entry.action ~= "uninstall" then table.insert(operations, entry) end
     end
-    for _i, entry in ipairs(self.state.queue) do
+    for _i, entry in ipairs(entries) do
         if entry.self_update or entry.self_reinstall then table.insert(operations, entry) end
     end
+    for _i, entry in ipairs(operations) do entry.auto_queued = nil end
+    leave_queue_page(self)
     self.state.queue_running = true
     local batch = {
         operations = operations,
         index = 1,
         succeeded = {},
         failed = {},
+        cancelled = {},
         settings_cleanup = {},
         image_installs = {},
         prompt_restart = false,
+        stop_requested = false,
     }
+    self.active_batch = batch
     self:prepare_queue_assets(operations, 1, function()
         self:run_next_queue_operation(batch)
     end)
@@ -1871,6 +2079,8 @@ function App:prompt_queue_confirmation()
 end
 
 function App:show()
+    self.release_when_idle = nil
+    self.stop_backend_when_idle = nil
     if not self.view then
         self.view = AppView:new{ app = self }
     end
@@ -1937,14 +2147,28 @@ function App:refresh_catalog_on_open()
 end
 
 function App:intercept_koreader_exit()
-    if self.exit_hook then return end
     local menu = self.plugin and self.plugin.ui and self.plugin.ui.menu
-    if not menu or type(menu.exitOrRestart) ~= "function" then return end
+    if not menu or type(menu.exitOrRestart) ~= "function" or self.exit_menu == menu then return end
+    App.restore_koreader_exit(self)
 
     local original = menu.exitOrRestart
     self.exit_menu = menu
     self.exit_original = original
     self.exit_hook = function(menu_self, ...)
+        -- Exiting stops the backend, which would cut a running install short.
+        if install_running(self.state) then
+            local args, count = { ... }, select("#", ...)
+            Modals.confirm(
+                _("Packages are still being installed. Exit anyway? Unfinished actions will stop."),
+                _("Exit"),
+                function()
+                    self:restore_koreader_exit()
+                    self:close()
+                    original(menu_self, unpack(args, 1, count))
+                end
+            )
+            return
+        end
         self:close()
         return original(menu_self, ...)
     end
@@ -1960,16 +2184,27 @@ function App:restore_koreader_exit()
     self.exit_hook = nil
 end
 
+-- Return true while the launcher must keep this background owner.
 function App:close()
-    self:restore_koreader_exit()
+    local running = install_running(self.state)
+    if not running then self:restore_koreader_exit() end
     self.catalog_refreshing = false
+    if self.manual_repo_refresh then
+        Modals.close_status(self.manual_repo_refresh.status)
+        self.manual_repo_refresh = nil
+    end
     -- Scheduled callbacks cannot be removed portably across KOReader builds.
     -- Invalidate them so reopening ZenPM can start a fresh health-check loop.
     self.backend_health_check_generation = (self.backend_health_check_generation or 0) + 1
     self.backend_health_check_scheduled = false
     if self.daemon and type(self.daemon.is_android) == "function" and self.daemon:is_android() then
-        self.daemon:stop_standalone_backend()
-        self.backend_ready = false
+        if running then
+            -- Keep the backend alive until the last download finishes.
+            self.stop_backend_when_idle = true
+        else
+            self.daemon:stop_standalone_backend()
+            self.backend_ready = false
+        end
     end
     if self.view then
         local view = self.view
@@ -1980,6 +2215,7 @@ function App:close()
             UIManager:setDirty("all", "flashui", dimen)
         end)
     end
+    return running
 end
 
 function App:quit()
@@ -2026,6 +2262,13 @@ function App:close_book_before_update()
 end
 
 function App:restart_koreader(reopen_after_restart)
+    -- Restarting stops the backend, which would cut a running install short:
+    -- restart once the queue is done instead.
+    if self.state and self.state.queue_running then
+        self.restart_after_queue = { reopen = reopen_after_restart == true }
+        Modals.info_for(_("KOReader will restart when the queue finishes."), Constants.PACKAGE_NOTICE_SECONDS)
+        return
+    end
     App.save_setting("reopen_after_restart", reopen_after_restart == true)
     Modals.status(_("Restarting..."))
     UIManager:forceRePaint()
@@ -2686,10 +2929,11 @@ function App:prompt_image_source(category_id)
             callback = function()
                 self:prompt_add_source(function()
                     -- A new source lists no packages until the catalog is refreshed.
-                    self:refresh_repos()
-                    if self:has_image_source(category_id) then
-                        self:show_category_details(category_id)
-                    end
+                    self:refresh_repos(function()
+                        if self:has_image_source(category_id) then
+                            self:show_category_details(category_id)
+                        end
+                    end)
                 end)
             end,
         },
@@ -3240,7 +3484,8 @@ function App:show_package_details(requested_id, from_tab, force_reload, details_
             elseif not readme_ok then
                 local error_code = content_load_error_code(status_code, data)
                 log_content_load_error("README", cache_key, data, error_code)
-                cached = { error_code = error_code }
+                -- Not cached: the next visit tries again, e.g. once Wi-Fi is back.
+                cached = { error_code = error_code, error = tostring(data or "") }
             else
                 cached = {}
             end
@@ -3251,6 +3496,7 @@ function App:show_package_details(requested_id, from_tab, force_reload, details_
             pkg.readme_image_base_url = cached.image_base_url
             pkg.readme_image_refs = cached.image_refs
             pkg.readme_error_code = cached.error_code
+            pkg.readme_error = cached.error
         end
     end
     local selected_tab = "readme"
@@ -3301,7 +3547,8 @@ function App:load_package_release_notes(pkg)
         if not ok then
             local error_code = content_load_error_code(status_code, data)
             log_content_load_error("release notes", package_id, data, error_code)
-            cached = { error_code = error_code }
+            -- Not cached, like a failed README: the next visit tries again.
+            cached = { error_code = error_code, error = tostring(data or "") }
         else
             cached = type(data) == "table" and {
                 body = tostring(data.release_notes or ""),
@@ -3309,14 +3556,15 @@ function App:load_package_release_notes(pkg)
                 base_url = tostring(data.release_notes_base_url or ""),
                 image_base_url = tostring(data.release_notes_image_base_url or ""),
             } or {}
+            self.state.release_notes_cache[cache_key] = cached
         end
-        self.state.release_notes_cache[cache_key] = cached
     end
     pkg.release_notes = cached.body or ""
     pkg.release_notes_tag = cached.tag or ""
     pkg.release_notes_base_url = cached.base_url or ""
     pkg.release_notes_image_base_url = cached.image_base_url or ""
     pkg.release_notes_error_code = cached.error_code
+    pkg.release_notes_error = cached.error
 end
 
 function App:go_back_from_details()
@@ -3727,10 +3975,6 @@ function App:install_cli()
 end
 
 function App:perform_package_action(pkg, on_done)
-    if self.busy then
-        Modals.info(_("Another operation is in progress. Please wait."))
-        return
-    end
     if Models.is_unmanaged_patch(pkg) then
         self:show_unmanaged_patch_modify(pkg, on_done)
         return
@@ -3868,8 +4112,13 @@ end
 -- Toggle enable/disable natively (settings flag for plugins, file rename for
 -- patches). No backend call is needed; KOReader applies the change on restart.
 function App:toggle_enable(pkg, kind, on_done)
-    if self.busy then
-        Modals.info(_("Another operation is in progress. Please wait."))
+    -- Enabling or disabling is instant and needs no queue, but not while the
+    -- queue is changing this package's files.
+    local progress = self.state and self.state.package_progress
+    if progress and type(progress.op) == "table" and progress.op.id ~= nil
+        and progress.op.id == (pkg.id or pkg.name) then
+        Modals.info(string.format(_("%s is being changed. Try again when it finishes."),
+            Models.package_display_name(pkg, _("Package"))))
         return
     end
     local disabled = self:package_disabled(pkg)
@@ -4151,10 +4400,6 @@ function App:choose_package_asset(pkg, action, candidates, on_done, opts)
 end
 
 function App:confirm_package_asset_action(pkg, asset, on_done)
-    if self.busy then
-        Modals.info(_("Another operation is in progress. Please wait."))
-        return
-    end
     if not asset or not asset.asset or asset.asset == "" then
         Modals.info(_("Package asset has no file name."))
         return
@@ -4170,44 +4415,22 @@ end
 function App:run_package_action(pkg, action, asset, on_done, opts)
     local backend_action = backend_action_for(action)
     local id = pkg.id or pkg.name
-    local failure_baseline = self:package_action_failure_stats({
-        id = id,
-        action = action,
-    })
     local is_patch = Models.is_patch_package(pkg)
     local is_icon_pack = Models.is_icon_pack_package(pkg)
     local font_reset = action == "uninstall" and Models.is_font_package(pkg)
         and reset_active_font_before_uninstall(pkg)
     if font_reset then
         self:defer_font_uninstall(pkg, asset)
+        -- The pending list now owns the removal. Finish the other actions
+        -- so the requested restart can run at the end of the batch.
+        if opts and opts.batch and opts.on_result then opts.on_result(true) end
         return
     end
     local display_name = is_patch and asset and asset ~= ""
         and (_("patch") .. " " .. tostring(asset))
         or package_title(pkg, id)
-    self.busy = true
-    Modals.status((opts and opts.status_prefix or "") .. action_progress(action) .. " "
-        .. display_name .. "\n\n" .. action_progress(action) .. _("... Please wait."))
-    local direct_github = self.state and self.state.direct_github
-        and package_supports_direct_github(pkg)
-    local ok, response = true, nil
-    if action == "update" or package_is_koreader_plugin(pkg) or is_patch then
-        ok, response = App.close_book_before_update(self)
-    end
-    if ok then
-        ok, response = self.client:package_action(id, backend_action, asset, opts and opts.release or nil, direct_github)
-    end
-    if not ok then
-        self.busy = false
-        local message = _("Failed to start package action: ") .. tostring(response)
-        if opts and opts.on_result then
-            opts.on_result(false, message)
-        else
-            Modals.info_for(message, Constants.PACKAGE_ERROR_NOTICE_SECONDS)
-        end
-        return
-    end
-    self:poll_package_action({
+    local batch = opts and opts.batch
+    local op = {
         id = id,
         name = display_name,
         action = action,
@@ -4221,11 +4444,245 @@ function App:run_package_action(pkg, action, asset, on_done, opts)
         prompt_restart = font_reset or (package_is_koreader_plugin(pkg) or is_patch or is_icon_pack)
             and (action_installs_package(action) or action == "uninstall"),
         settings_deleter = opts and opts.settings_deleter or nil,
-        failure_baseline = failure_baseline,
         on_done = on_done,
         on_result = opts and opts.on_result or nil,
-        operation_id = type(response) == "table" and response.operation_id or nil,
-    }, 1)
+    }
+    self.busy = true
+    App.set_package_progress(self, op, batch)
+    local closes_book = action == "update" or package_is_koreader_plugin(pkg) or is_patch
+
+    local function start()
+        op.failure_baseline = self:package_action_failure_stats({ id = id, action = action })
+        local direct_github = self.state and self.state.direct_github
+            and package_supports_direct_github(pkg)
+        local ok, response = true, nil
+        if closes_book then
+            ok, response = App.close_book_before_update(self)
+        end
+        if ok then
+            ok, response = self.client:package_action(id, backend_action, asset, opts and opts.release or nil, direct_github)
+        end
+        if not ok then
+            self.busy = false
+            local message = _("Failed to start package action: ") .. tostring(response)
+            if op.on_result then
+                op.on_result(false, message)
+            else
+                Modals.info_for(message, Constants.PACKAGE_ERROR_NOTICE_SECONDS)
+            end
+            return
+        end
+        op.operation_id = type(response) == "table" and response.operation_id or nil
+        self:poll_package_action(op, 1)
+    end
+
+    if closes_book then
+        wait_for_book(self, op, batch, start)
+    else
+        start()
+    end
+end
+
+-- Buttons for the progress of a queued action: cancel it and go on with the
+-- queue, or cancel it and the rest of the queue. Actions not yet run stay
+-- queued either way.
+function App:queue_cancel_buttons(op, batch)
+    if type(batch) ~= "table" or (batch.stop_requested and op.cancel_requested) then return nil end
+    local remaining = not batch.stop_requested and type(batch.operations) == "table" and batch.index
+        and batch.index < #batch.operations
+    local buttons = {}
+    if not op.cancel_requested then
+        table.insert(buttons, {
+            text = remaining and _("Cancel this") or _("Cancel"),
+            callback = function() App.cancel_queue_operation(self, op, batch, false) end,
+        })
+    end
+    if remaining then
+        table.insert(buttons, {
+            text = _("Cancel all"),
+            callback = function() App.cancel_queue_operation(self, op, batch, true) end,
+        })
+    end
+    return #buttons > 0 and buttons or nil
+end
+
+function App:cancel_queue_operation(op, batch, stop_queue)
+    if self.active_batch ~= batch or batch.finishing then return end
+    local progress = self.state.package_progress
+    if stop_queue then batch.stop_requested = true end
+    if not progress or progress.batch ~= batch or progress.position ~= batch.index or progress.no_cancel then return end
+    if not stop_queue and progress.op ~= op then return end
+    op = progress.op
+    local stopping = not op.cancel_requested
+    op.cancel_requested = true
+    -- An action still waiting for a book to close has not started.
+    if op.waiting_for_book then op.cancel_accepted = true end
+    if stopping and op.operation_id and self.client
+        and type(self.client.cancel_package_operation) == "function" then
+        local ok, result, code = self.client:cancel_package_operation(op.operation_id)
+        if not ok and code ~= 404 and code ~= 405 and code ~= 501 then
+            op.cancel_requested = nil
+            Modals.info_for(_("Could not cancel: ") .. tostring(result), Constants.PACKAGE_ERROR_NOTICE_SECONDS)
+        end
+        -- Older backends cannot cancel: the action finishes as before.
+        op.cancel_accepted = ok and type(result) == "table" and result.cancel_requested == true
+            and result.status == "running" and not result.applying
+    end
+    -- The banner says what happens next; it stays until the queue ends.
+    App.repaint_package_progress(self)
+end
+
+-- Progress of the running queue, drawn as a banner above the tabs while the
+-- reader keeps browsing. state.package_progress holds the action in
+-- progress: op (as run_package_action builds it), the batch it belongs to,
+-- its position in the batch, and what the backend last reported.
+-- Lays the view out again for a banner that appears or goes.
+local function relayout_progress(app)
+    local view = app.view
+    if view and type(view.refresh) == "function" then App.refresh(app) end
+end
+
+function App:set_package_progress(op, batch, no_cancel)
+    if not self.state then return end
+    local shown = self.state.package_progress ~= nil
+    self.state.package_progress = {
+        op = op,
+        batch = batch,
+        position = type(batch) == "table" and batch.index or nil,
+        no_cancel = no_cancel,
+    }
+    if shown then
+        App.repaint_package_progress(self)
+    else
+        self.package_progress_key = nil
+        relayout_progress(self)
+    end
+end
+
+function App:clear_package_progress()
+    if not (self.state and self.state.package_progress) then return end
+    self.state.package_progress = nil
+    self.package_progress_key = nil
+    relayout_progress(self)
+end
+
+-- Records the backend's progress for op, if op is the action shown.
+function App:update_package_progress(op, status)
+    local progress = self.state and self.state.package_progress
+    if not progress or progress.op ~= op or type(status) ~= "table" then return end
+    progress.stage = status.stage
+    progress.current = status.current_package
+    progress.done = tonumber(status.bytes_done) or 0
+    progress.total = tonumber(status.bytes_total) or 0
+    App.repaint_package_progress(self)
+end
+
+local function format_bytes(bytes)
+    if bytes < 1024 * 1024 then
+        return string.format(_("%d KB"), math.ceil(bytes / 1024))
+    end
+    return string.format(_("%.1f MB"), bytes / (1024 * 1024))
+end
+
+-- What the banner shows: title, detail, percent (nil when the size is not
+-- known), fill (0 to 1) and a key that changes when the drawing should.
+function App:package_progress_view()
+    local progress = self.state and self.state.package_progress
+    if not progress or type(progress.op) ~= "table" then return nil end
+    local op, batch = progress.op, progress.batch
+    local title = action_progress(op.action) .. " " .. tostring(op.name or "")
+    local count = type(batch) == "table" and type(batch.operations) == "table" and #batch.operations or 0
+    if count > 1 and progress.position then
+        title = string.format(_("Queue %d/%d: "), progress.position, count) .. title
+    end
+    local done, total = progress.done or 0, progress.total or 0
+    local detail, percent, fill, step
+    if op.action == "check" then
+        title = op.name
+        detail = _("Checking for update...")
+        step = "check"
+    elseif op.waiting_for_book and not op.cancel_requested then
+        detail = _("Waiting for the book to close...")
+        step = "book"
+    elseif op.cancel_requested then
+        local stopping = type(batch) == "table" and batch.stop_requested
+        if op.cancel_accepted then
+            detail = stopping and _("Cancelling the queue...") or _("Cancelling...")
+        else
+            detail = stopping and _("Finishing this, then stopping the queue...")
+                or _("Finishing before it stops...")
+        end
+        step = "cancel"
+    elseif progress.stage == "downloading" then
+        if total > 0 then
+            percent = math.max(0, math.min(100, math.floor(done * 100 / total)))
+            fill = percent / 100
+            detail = string.format(_("Downloading · %s of %s"), format_bytes(done), format_bytes(total))
+            -- Redraw every 2%: each redraw is an e-ink refresh.
+            step = "d" .. math.floor(percent / 2)
+        else
+            detail = string.format(_("Downloading · %s"), format_bytes(done))
+            step = "d" .. math.floor(done / (256 * 1024))
+        end
+    elseif progress.stage == "installing" then
+        detail = _("Installing...")
+        fill = 1
+        step = "i"
+    else
+        detail = _("Please wait...")
+        step = "w"
+    end
+    if progress.current and progress.current ~= "" and progress.stage then
+        detail = tostring(progress.current) .. " · " .. detail
+    end
+    -- The banner shows its cancel button while there is something to cancel.
+    local cancellable = not progress.no_cancel and App.queue_cancel_buttons(self, op, batch) ~= nil
+    return {
+        title = title,
+        detail = detail,
+        percent = percent,
+        fill = fill,
+        cancellable = cancellable,
+        key = title .. "|" .. tostring(progress.current or "") .. "|" .. step .. (cancellable and "|x" or ""),
+    }
+end
+
+-- Redraws the banner when what it shows has changed. The view paints just
+-- the banner, so the page under it is not redrawn every second.
+function App:repaint_package_progress()
+    local shown = App.package_progress_view(self)
+    local key = shown and shown.key or nil
+    if key == self.package_progress_key then return end
+    self.package_progress_key = key
+    local view = self.view
+    if view and type(view.repaint_progress_banner) == "function" then
+        view:repaint_progress_banner()
+    else
+        relayout_progress(self)
+    end
+end
+
+-- The banner's cancel button. A lone action is cancelled at once; while
+-- more are queued it asks whether to cancel just this one or all of them.
+function App:cancel_package_progress()
+    local progress = self.state and self.state.package_progress
+    if not progress or progress.no_cancel then return end
+    local op, batch = progress.op, progress.batch
+    local buttons = App.queue_cancel_buttons(self, op, batch)
+    if not buttons then return end
+    local remaining = not batch.stop_requested and type(batch.operations) == "table" and batch.index
+        and batch.index < #batch.operations
+    if not remaining then
+        buttons[1].callback()
+        return
+    end
+    local shown = App.package_progress_view(self)
+    Modals.actions(shown and shown.title or _("Queue"), buttons)
+end
+
+-- Tapping the rest of the banner opens the queue.
+function App:show_package_progress_queue()
+    if self:queue_count() > 0 then self:show_queue() end
 end
 
 function App:package_action_failure_stats(op)
@@ -4323,18 +4780,59 @@ function App:recover_interrupted_plugin_action(op)
     return self:package_action_succeeded(op, pkg)
 end
 
+-- An operation id means the backend answers a cheap status request, so poll
+-- it soon and then every second. Without one each poll reads the whole
+-- package list, so keep the slower pace.
+local function package_poll_delay(op, attempt)
+    -- The desktop release can download in under a second. Sample the first
+    -- five seconds more often, then resume the regular e-reader cadence.
+    if op.on_update and op.action ~= "check" and attempt <= 25 then return 0.2 end
+    if op.operation_id and Constants.PACKAGE_OPERATION_POLL_SECONDS then
+        if attempt <= 1 and Constants.PACKAGE_OPERATION_FIRST_POLL_SECONDS then
+            return Constants.PACKAGE_OPERATION_FIRST_POLL_SECONDS
+        end
+        return Constants.PACKAGE_OPERATION_POLL_SECONDS
+    end
+    return Constants.POLL_DELAY_SECONDS
+end
+
 function App:poll_package_action(op, attempt)
-    UIManager:scheduleIn(Constants.POLL_DELAY_SECONDS, function()
+    UIManager:scheduleIn(package_poll_delay(op, attempt), function()
         local operation_status
         local detail
         local max_retries = op.operation_id
             and (Constants.PACKAGE_OPERATION_MAX_POLL_RETRIES or Constants.PACKAGE_ACTION_MAX_POLL_RETRIES)
             or Constants.PACKAGE_ACTION_MAX_POLL_RETRIES
+        if op.check_deadline and socket.gettime() >= op.check_deadline then
+            op.on_result(false, _("Could not connect to GitHub: update check timed out. Check your internet connection and try again."))
+            return
+        end
         if op.operation_id and type(self.client.package_operation) == "function" then
             local status_ok, status, status_code = self.client:package_operation(op.operation_id, PACKAGE_POLL_TIMEOUT)
             if status_ok and type(status) == "table" then
                 operation_status = status.status
-                if operation_status == "failed" then
+                if operation_status == "running" then
+                    App.update_package_progress(self, op, status)
+                elseif operation_status == "succeeded" and op.on_update then
+                    -- Checks and staged downloads return a release to KOReader.
+                    local update = status.update
+                    if type(update) == "table" and type(update.version) == "string" and update.version ~= "" then
+                        op.on_update(update)
+                    else
+                        op.on_result(false, _("Could not read GitHub release information."))
+                    end
+                    return
+                end
+                if operation_status == "cancelled" then
+                    self.busy = false
+                    op.cancelled = true
+                    if op.on_result then
+                        op.on_result(false, _("Cancelled."), op)
+                    else
+                        Modals.info_for(string.format(_("%s was cancelled."), op.name), Constants.PACKAGE_NOTICE_SECONDS)
+                    end
+                    return
+                elseif operation_status == "failed" then
                     detail = status.error or _("Check the debug log for details.")
                 elseif operation_status ~= "running" and operation_status ~= "succeeded" then
                     if attempt < max_retries then
@@ -4343,6 +4841,9 @@ function App:poll_package_action(op, attempt)
                     end
                     detail = _("Package operation status could not be checked. See Debug log.")
                 end
+            elseif status_code == 404 and op.on_update then
+                -- A catalog refresh cannot recover a lost update result.
+                detail = _("Package operation status could not be checked. See Debug log.")
             elseif status_code == 404 then
                 -- Compatibility with a backend restart or an older backend.
                 op.operation_id = nil
@@ -4468,42 +4969,43 @@ function App:poll_package_action(op, attempt)
     end)
 end
 
--- Names the repositories a refresh response reports as unavailable, each with
--- the HTTP status its server answered, e.g. "ReaderBackdrop (HTTP 403)".
+-- Names the repositories a refresh response reports as unavailable, then on
+-- lines of their own the reasons the backend gave, each said once: with no
+-- network, every repository fails for the same one. A repository with no
+-- reason is named with the HTTP status its server answered, if any, e.g.
+-- "ReaderBackdrop (HTTP 403)"; a reason already gives it.
 local function unavailable_sources(response)
-    local names = {}
+    local names, reasons, seen = {}, {}, {}
     local failed = type(response) == "table" and response.failed
     for _i, source in ipairs(type(failed) == "table" and failed or {}) do
         if type(source) == "table" and source.name then
             local name = tostring(source.name)
-            if tonumber(source.status) then
+            local reason = Util.trim(tostring(source.message or ""))
+            if reason == "" and tonumber(source.status) then
                 name = name .. " (HTTP " .. tostring(source.status) .. ")"
             end
             names[#names + 1] = name
+            if reason ~= "" and not seen[reason] then
+                seen[reason] = true
+                reasons[#reasons + 1] = reason
+            end
         end
     end
-    return table.concat(names, ", ")
+    if #names == 0 then return "" end
+    if #reasons == 0 then return table.concat(names, ", ") end
+    return table.concat(names, ", ") .. "\n" .. table.concat(reasons, "\n")
 end
 
-function App:refresh_repos()
-    Modals.status(_("Refreshing repositories..."))
-    -- On success the second value is the response; on failure it is the error,
-    -- and the fourth the backend's description of it.
-    local ok, err, status_code, failure = self.client:refresh_repos()
-    Modals.close_status()
+local function finish_repo_refresh(self, ok, result, on_success)
     if not ok then
         local message = _("Refresh failed")
-        local sources = unavailable_sources(failure)
+        local sources = unavailable_sources(result)
         if sources ~= "" then
             message = message .. "\n" .. _("Could not refresh repositories: ") .. sources
         else
-            -- A refresh failure from the local backend can contain the upstream
-            -- HTTP status too; prefer it over the local HTTP 500 response.
-            for code in tostring(err or ""):gmatch("HTTP%s+(%d%d%d)") do
-                status_code = code
-            end
-            if status_code then
-                message = message .. " (HTTP " .. tostring(status_code) .. ")"
+            local detail = type(result) == "table" and result.error or result
+            if type(detail) == "string" and detail ~= "" then
+                message = message .. "\n" .. detail
             end
         end
         Modals.info_for(message, Constants.PACKAGE_ERROR_NOTICE_SECONDS)
@@ -4521,12 +5023,43 @@ function App:refresh_repos()
     local message = found and string.format(_("Updated: %d packages"), #packages) or _("Packages updated")
     local seconds = Constants.PACKAGE_NOTICE_SECONDS
     -- An unavailable source does not stop the others from updating: name it.
-    local failed = unavailable_sources(err)
+    local failed = unavailable_sources(result)
     if failed ~= "" then
         message = message .. "\n" .. _("Could not refresh repositories: ") .. failed
         seconds = Constants.PACKAGE_ERROR_NOTICE_SECONDS
     end
     Modals.info_for(message, seconds)
+    if on_success then on_success() end
+end
+
+function App:refresh_repos(on_success)
+    if self.manual_repo_refresh then return end
+    local started, error_message = self.client:refresh_repos(true)
+    if not started then
+        finish_repo_refresh(self, false, error_message)
+        return
+    end
+
+    local status = Modals.status(_("Refreshing repositories..."))
+    local refresh = { status = status }
+    self.manual_repo_refresh = refresh
+    local function finish(ok, result)
+        self.manual_repo_refresh = nil
+        Modals.close_status(status)
+        finish_repo_refresh(self, ok, result, on_success)
+    end
+    local function poll(attempt)
+        if self.manual_repo_refresh ~= refresh then return end
+        local ok, result = self.client:repo_refresh_status()
+        if ok and type(result) == "table" and result.refreshing == false then
+            finish(result.ok == true, result)
+        elseif attempt < 300 then
+            UIManager:scheduleIn(1, function() poll(attempt + 1) end)
+        else
+            finish(false, not ok and result or _("Timed out waiting for the repository refresh."))
+        end
+    end
+    UIManager:scheduleIn(1, function() poll(1) end)
 end
 
 function App:scan_installed_plugins()
@@ -4549,8 +5082,15 @@ function App:scan_installed_plugins()
     Modals.info_for(string.format(_("Found %d installed plugins"), tonumber(data.scanned) or tonumber(data.matched) or 0), Constants.PACKAGE_NOTICE_SECONDS)
 end
 
+-- Shows why a tap did nothing while a package action runs in the background.
+local function busy_notice(app)
+    if not app.busy and not (app.state and app.state.queue_running) then return false end
+    Modals.notice(_("Wait for the current action to finish."))
+    return true
+end
+
 function App:install_to_kindle_homepage()
-    if self.busy then return end
+    if busy_notice(self) then return end
     Modals.confirm(
         _("Download and copy the latest standalone ZenPM release to the Kindle homepage? This adds a ZenPM scriptlet (book) to the Kindle Home/Library"),
         _("Install"),
@@ -4560,7 +5100,7 @@ function App:install_to_kindle_homepage()
 end
 
 function App:apply_kindle_homepage_install()
-    if self.busy then return end
+    if busy_notice(self) then return end
     if NetworkMgr:willRerunWhenConnected(function()
         self:apply_kindle_homepage_install()
     end) then return end
@@ -4725,7 +5265,7 @@ function App:kindle_scriptlets_available()
 end
 
 function App:toggle_kindle_scriptlets()
-    if self.busy or not self:kindle_scriptlets_available() then return end
+    if not self:kindle_scriptlets_available() or busy_notice(self) then return end
     self.busy = true
     Modals.status(_("Updating Kindle Scriptlets..."))
     local enabled = not self.state.show_kindle_scriptlets
@@ -4890,45 +5430,60 @@ function App:current_version()
     return tostring(version):gsub("^v", "")
 end
 
+local function poll_zenpm_update(app, op, started, response)
+    if not started then return op.on_result(false, response) end
+    if type(response) ~= "table" or not response.operation_id then
+        return op.on_result(false, _("Package operation status could not be checked. See Debug log."))
+    end
+    op.operation_id = response.operation_id
+    app:poll_package_action(op, 1)
+end
+
 function App:start_update()
-    if self.busy then return end
+    if busy_notice(self) then return end
     if NetworkMgr:willRerunWhenConnected(function()
         self:start_update()
     end) then return end
     self.busy = true
-    local status = Modals.status(_("Checking for update..."))
-    UIManager:forceRePaint()
-    self:run_update_task(function()
-        return pcall(Updater.check, Updater, self.daemon, self.state.beta_updates, true)
-    end, status, function(completed, called, ok, result)
+    local op = { name = _("ZenPM"), action = "check", check_deadline = socket.gettime() + 30 }
+    App.set_package_progress(self, op)
+    op.on_result = function(ok, result)
         self.busy = false
-        Modals.close_status()
-        if not completed then
+        App.clear_package_progress(self)
+        if op.cancelled then
             Modals.info(_("Update check was cancelled."))
-            return
-        end
-        if not called then
-            log_update_failure(self, ok)
-            Modals.info(_("Update failed: ") .. tostring(ok))
-            return
-        end
-        if not ok then
-            log_update_failure(self, result)
-            Modals.info(_("Update failed: ") .. tostring(result))
-            return
-        end
-        if result == "up_to_date" then
+        elseif not ok or not result then
+            local detail = result or _("Could not read GitHub release information.")
+            log_update_failure(self, detail)
+            Modals.info(_("Update failed: ") .. tostring(detail))
+        elseif result == "up_to_date" then
             Modals.info(_("ZenPM is up to date."))
-            return
+        else
+            Modals.confirm(
+                _("ZenPM update v") .. tostring(result) .. _(" is available. Update now?"),
+                _("Update"),
+                function() self:apply_update() end,
+                true
+            )
         end
+    end
+    op.on_update = function(update)
+        op.on_result(Updater:check_version(self.daemon, update.version))
+    end
 
-        Modals.confirm(
-            _("ZenPM update v") .. tostring(result) .. _(" is available. Update now?"),
-            _("Update"),
-            function() self:apply_update() end,
-            true
-        )
-    end, false, 30)
+    local started, response, code = self.client:check_zenpm_update(Updater:target(self.daemon), self.state.beta_updates)
+    if not started and code == 404 then
+        -- Older backends only support a local check.
+        UIManager:forceRePaint()
+        return self:run_update_task(function()
+            return pcall(Updater.check, Updater, self.daemon, self.state.beta_updates, true)
+        end, {}, function(completed, called, ok, result)
+            op.cancelled = not completed
+            if not called then return op.on_result(false, ok) end
+            op.on_result(ok, result)
+        end, false, 30)
+    end
+    poll_zenpm_update(self, op, started, response)
 end
 
 function App:apply_update(release_tag, on_result)
@@ -4962,31 +5517,32 @@ function App:apply_update(release_tag, on_result)
         companion_update_started = true
     end
     self.busy = true
-    local status = Modals.status(release_tag and _("Reinstalling ZenPM...") or _("Updating ZenPM..."))
-    UIManager:forceRePaint()
-    self:run_update_task(function()
-        if release_tag then
-            return pcall(Updater.reinstall, Updater, self.daemon, release_tag, self.state.beta_updates, true)
-        end
-        return pcall(Updater.update, Updater, self.daemon, self.state.beta_updates, true)
-    end, status, function(completed, called, ok, result)
+    local batch = self.active_batch
+    local entry = batch and batch.operations[batch.index]
+    local op = {
+        id = entry and entry.id or "zenpm-koreader",
+        name = entry and entry.name or _("ZenPM"),
+        action = release_tag and "reinstall" or "update",
+    }
+    -- A reinstall has already removed the old plugin.
+    App.set_package_progress(self, op, batch, release_tag ~= nil)
+
+    local function finish(ok, result)
         self.busy = false
-        Modals.close_status()
-        if not completed then
-            local message = _("Update was cancelled.")
-            if on_result then on_result(false, message) else Modals.info(message) end
-            return
-        end
-        if not called then
-            local message = _("Update failed: ") .. tostring(ok)
-            log_update_failure(self, ok)
-            if on_result then on_result(false, message) else Modals.info(message) end
-            return
+        if not batch then
+            App.clear_package_progress(self)
+            if not ok or result == "up_to_date" then App.stop_backend_if_idle(self) end
         end
         if not ok then
-            local message = _("Update failed: ") .. tostring(result)
-            log_update_failure(self, result)
-            if on_result then on_result(false, message) else Modals.info(message) end
+            local message
+            if op.cancelled then
+                message = _("Update was cancelled.")
+            else
+                result = result or _("The updater exited without returning a result. Check the debug log for details.")
+                message = _("Update failed: ") .. tostring(result)
+                log_update_failure(self, result)
+            end
+            if on_result then on_result(false, message, op.cancelled) else Modals.info(message) end
             return
         end
         if result == "up_to_date" then
@@ -5014,7 +5570,12 @@ function App:apply_update(release_tag, on_result)
         -- Start the new bundled backend now. KOReader still needs a restart to
         -- load the replaced plugin code, but About can immediately report the
         -- version that was just installed.
-        self:start_backend_then_reload()
+        if self.stop_backend_when_idle then
+            self.stop_backend_when_idle = nil
+        else
+            self:start_backend_then_reload()
+        end
+        if not batch then App.stop_backend_if_idle(self) end
         if on_result then
             on_result(true, result)
             return
@@ -5022,7 +5583,49 @@ function App:apply_update(release_tag, on_result)
         Modals.restart_koreader(
             _("ZenPM updated to v") .. tostring(result) .. _(".\n\nRestart KOReader to use the new version."),
             function(reopen_after_restart) self:restart_koreader(reopen_after_restart) end)
-    end)
+    end
+
+    local function install(update)
+        -- Trapper attaches its dismiss callback to this private table. A tap
+        -- while browsing must never interrupt the plugin directory swap.
+        self.state.package_progress.no_cancel = true
+        op.cancel_requested = nil
+        App.update_package_progress(self, op, { stage = update and "installing" or "downloading" })
+        UIManager:forceRePaint()
+        -- Only Android's in-process fallback can repaint from a Lua sink.
+        local function legacy_progress(stage, done, total)
+            local previous = self.package_progress_key
+            App.update_package_progress(self, op, { stage = stage, bytes_done = done, bytes_total = total })
+            if previous ~= self.package_progress_key then UIManager:forceRePaint() end
+        end
+        self:run_update_task(function()
+            if update then
+                return pcall(Updater.install_download, Updater, self.daemon, update)
+            end
+            local progress = self.daemon:is_android() and legacy_progress or nil
+            if release_tag then
+                return pcall(Updater.reinstall, Updater, self.daemon, release_tag, self.state.beta_updates, true, progress)
+            end
+            return pcall(Updater.update, Updater, self.daemon, self.state.beta_updates, true, progress)
+        end, {}, function(completed, called, ok, result)
+            if not completed then op.cancelled = true end
+            if not completed or not called then return finish(false, ok) end
+            finish(ok, result)
+        end)
+    end
+
+    local started, response, code = self.client:download_zenpm_update(
+        Updater:target(self.daemon), self.daemon:plugin_version(), release_tag, self.state.beta_updates)
+    if not started and code == 404 then
+        -- An older companion may still be running during its own update.
+        return install(nil)
+    end
+    op.on_result = finish
+    op.on_update = function(update)
+        if update.version == "up_to_date" then return finish(true, update.version) end
+        install(update)
+    end
+    poll_zenpm_update(self, op, started, response)
 end
 
 function App:image_summary(pkg)

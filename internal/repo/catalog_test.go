@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -72,25 +73,88 @@ func TestPublicRepoURLRejectsLocalTargets(t *testing.T) {
 		"http://127.0.0.1", "http://10.1.2.3", "http://169.254.169.254",
 		"http://100.100.100.100", "http://[::1]", "https://device.local",
 		"https://user:pass@example.com", "ftp://example.com",
+		"http://[::ffff:127.0.0.1]", "http://[fe80::1%25en0]", "http://0.1.2.3",
+		"http://127.1", "http://intranet", "http://2130706433",
+		"https://repo..example.org", "https://[repo.example.org]",
+		"https://example.org:/repo", "https://example.org:0", "https://example.org:65536",
 	} {
 		if err := ValidatePublicRepoURL(value); err == nil {
 			t.Errorf("allowed unsafe repository URL %q", value)
 		}
 	}
-	for _, value := range []string{"https://repo.zen-labs.org", "http://example.com/repo", "https://example.com/asset?token=abc"} {
+	for _, value := range []string{
+		"https://repo.zen-labs.org", "http://example.com/repo", "https://example.com/asset?token=abc",
+		"https://repo.example.org.:8443/a%2Fb?token=a%2Bb", "https://[2606:4700:4700::1111]/repo",
+		"https://bücher.example/repo", "https://example.org?next=@other.example",
+	} {
 		if err := ValidatePublicRepoURL(value); err != nil {
 			t.Errorf("rejected public URL %q: %v", value, err)
 		}
 	}
 }
 
-func TestPublicFetchUsesStandardTransport(t *testing.T) {
+func TestRepoMetadataURL(t *testing.T) {
+	for base, want := range map[string]string{
+		"https://example.org/path/?token=a": "https://example.org/path/manifest.json?token=a",
+		"file:///local repo":                "file:///local repo/manifest.json",
+		"http://127.0.0.1:8080":             "http://127.0.0.1:8080/manifest.json",
+	} {
+		if got, err := repoMetadataURL(base, "manifest.json"); err != nil || got != want {
+			t.Errorf("manifest for %q = %q, %v, want %q", base, got, err, want)
+		}
+	}
+	for _, base := range []string{"https://10.0.0.1", "http://169.254.169.254", "https://user@example.com"} {
+		if _, err := repoMetadataURL(base, "manifest.json"); err == nil {
+			t.Errorf("accepted %q for metadata", base)
+		}
+	}
+}
+
+func TestLocalRepositoryRequiresDevelopmentBuild(t *testing.T) {
+	const local = "http://localhost:8000"
+	t.Setenv("ZENPM_DEFAULT_REPO_URL", local)
+	if _, err := fetchClient(local+"/manifest.json", time.Second); err == nil {
+		t.Fatal("runtime configuration enabled the local development repository")
+	}
+	original := state.DefaultZenLabsRepoURL
+	t.Cleanup(func() { state.DefaultZenLabsRepoURL = original })
+	state.DefaultZenLabsRepoURL = local
+	client, err := fetchClient(local+"/manifest.json", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePublicRepoURL(local); err == nil {
+		t.Fatal("the browser API accepted the local repository")
+	}
+	for _, other := range []string{"http://localhost:8001", "https://localhost:8000", "http://user@localhost:8000", "http://device.local:8000"} {
+		if _, err := fetchClient(other, time.Second); err == nil {
+			t.Errorf("local build accepted %s", other)
+		}
+	}
+	originalRequest, _ := http.NewRequest(http.MethodGet, local+"/asset", nil)
+	for _, target := range []string{local + "/new", "http://localhost:9000/new", "http://127.0.0.1:8000/new"} {
+		redirect, _ := http.NewRequest(http.MethodGet, target, nil)
+		err := client.CheckRedirect(redirect, []*http.Request{originalRequest})
+		if (err == nil) != (target == local+"/new") {
+			t.Errorf("local redirect to %s returned %v", target, err)
+		}
+	}
+}
+
+func TestPublicFetchPreservesTransportSettings(t *testing.T) {
 	client, err := fetchClient("https://repo.zen-labs.org/manifest.json", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client.Transport != cabundle.Client(time.Second).Transport {
-		t.Fatal("public fetch replaced the standard HTTP transport")
+	standard := cabundle.Client(time.Second).Transport.(*http.Transport)
+	transport := client.Transport.(*http.Transport)
+	if transport == standard || transport.Proxy != nil || transport != publicRepoTransport() {
+		t.Fatal("public requests must use their own shared, direct transport")
+	}
+	if transport.ForceAttemptHTTP2 != standard.ForceAttemptHTTP2 ||
+		transport.TLSHandshakeTimeout != standard.TLSHandshakeTimeout ||
+		transport.TLSClientConfig.RootCAs != standard.TLSClientConfig.RootCAs {
+		t.Fatal("public transport lost the device TLS or HTTP protocol settings")
 	}
 	if client.CheckRedirect == nil {
 		t.Fatal("public fetch redirect validation is disabled")
@@ -1019,6 +1083,37 @@ func TestRetryableFetchErrorIncludesResetAndEOF(t *testing.T) {
 	}
 }
 
+func TestFetchToFileContextStopsDuringRetryWait(t *testing.T) {
+	oldDelay := packageDownloadRetryDelay
+	packageDownloadRetryDelay = time.Hour
+	defer func() { packageDownloadRetryDelay = oldDelay }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		time.AfterFunc(10*time.Millisecond, cancel)
+	}))
+	defer srv.Close()
+
+	file, err := os.CreateTemp(t.TempDir(), "asset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	done := make(chan error, 1)
+	go func() { done <- FetchToFileContext(ctx, srv.URL, file) }()
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("FetchToFileContext kept waiting to retry after cancel")
+	}
+	if err != context.Canceled || requests.Load() != 1 {
+		t.Fatalf("err = %v, requests = %d; want context.Canceled after 1", err, requests.Load())
+	}
+}
+
 func TestFetchToFileRetriesThroughTransientFailures(t *testing.T) {
 	oldDelay := packageDownloadRetryDelay
 	packageDownloadRetryDelay = time.Millisecond
@@ -1135,6 +1230,8 @@ func TestCatalogEntryDerivesPluginModuleFromVersionedAsset(t *testing.T) {
 	}{
 		{"foot-cream-v1.8.3.koplugin.zip", "1.8.3", "foot-cream"},
 		{"remote_turner-1.6.8.koplugin.zip", "1.6.8", "remote_turner"},
+		{"paperdots_v6.3.koplugin.zip", "6.3", "paperdots"},
+		{"paperdots_6.3.koplugin.zip", "v6.3", "paperdots"},
 	} {
 		entry := CatalogEntry{SourceAsset: test.asset, Version: test.version}
 		entry.ensurePluginModule()
@@ -1310,5 +1407,176 @@ func assertEntryIDs(t *testing.T, entries []*CatalogEntry, want []string) {
 		if entry.ID != want[i] {
 			t.Fatalf("entry %d = %q, want %q", i, entry.ID, want[i])
 		}
+	}
+}
+
+func TestFetchToFileContextReportsDownloadProgress(t *testing.T) {
+	body := strings.Repeat("x", 100000)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The first attempt fails partway, so the count must start again.
+		if requests.Add(1) == 1 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write([]byte(body[:1000]))
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	file, err := os.CreateTemp(t.TempDir(), "asset-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	var reports [][2]int64
+	ctx := WithDownloadProgress(context.Background(), func(done, total int64) {
+		reports = append(reports, [2]int64{done, total})
+	})
+	if err := FetchToFileContext(ctx, srv.URL, file); err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) == 0 {
+		t.Fatal("no progress was reported")
+	}
+	last := reports[len(reports)-1]
+	if last[0] != int64(len(body)) || last[1] != int64(len(body)) {
+		t.Fatalf("last report = %v, want %d of %d", last, len(body), len(body))
+	}
+	restarted := false
+	for i := 1; i < len(reports); i++ {
+		if reports[i][0] < reports[i-1][0] {
+			restarted = true
+		}
+	}
+	if !restarted {
+		t.Fatalf("the retry did not start the count again: %v", reports)
+	}
+}
+
+func TestFetchToFileContextReportsUnknownSize(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush() // chunked: no Content-Length
+		_, _ = w.Write([]byte("data"))
+	}))
+	defer srv.Close()
+	file, err := os.CreateTemp(t.TempDir(), "asset-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var lastDone, lastTotal int64
+	ctx := WithDownloadProgress(context.Background(), func(done, total int64) { lastDone, lastTotal = done, total })
+	if err := FetchToFileContext(ctx, srv.URL, file); err != nil {
+		t.Fatal(err)
+	}
+	if lastDone != 4 || lastTotal != -1 {
+		t.Fatalf("last report = %d of %d, want 4 of -1", lastDone, lastTotal)
+	}
+}
+
+func TestPublicTransportRejectsResolvedLoopback(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+	}))
+	defer server.Close()
+
+	client, err := fetchClient("https://repo.zen-labs.org", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the actual dialer without relying on external DNS.
+	target, _ := url.Parse(server.URL)
+	conn, err := client.Transport.(*http.Transport).DialContext(t.Context(), "tcp", net.JoinHostPort("localhost", target.Port()))
+	if conn != nil {
+		conn.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "non-public repository address") {
+		t.Fatalf("public dial to localhost = %v", err)
+	}
+	if _, err := FetchBytes(server.URL); err != nil || requests.Load() != 1 {
+		t.Fatalf("explicit local fetch = %v, requests = %d", err, requests.Load())
+	}
+}
+
+func TestCacheUninstallScriptKeepsDistinctIDsAndReplacesLinks(t *testing.T) {
+	dir := t.TempDir()
+	st := &state.State{ScriptDir: dir}
+	manager := New(st)
+	first := st.CachedUninstallScriptPath("a_b")
+	if err := manager.CacheUninstallScript("a_b", []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	second := st.CachedUninstallScriptPath("a/b")
+	if filepath.Dir(second) != dir || second == first || second == st.CachedUninstallScriptPath("a%2Fb") {
+		t.Fatalf("ambiguous script path %q", second)
+	}
+	if err := os.Symlink(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.CacheUninstallScript("a/b", []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{first: "first", second: "second"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Fatalf("cached script %q = %q, %v", path, data, err)
+		}
+	}
+}
+
+func TestCancelLocalAssetCopy(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "asset")
+	const size = 1 << 20
+	if err := os.WriteFile(src, make([]byte, size), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := os.CreateTemp(dir, "copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx = WithDownloadProgress(ctx, func(done, total int64) {
+		if done > 0 && total == size {
+			cancel()
+		}
+	})
+	if err := FetchToFileContext(ctx, "file://"+src, dst); err != context.Canceled {
+		t.Fatalf("cancelled copy returned %v", err)
+	}
+	if info, err := dst.Stat(); err != nil || info.Size() <= 0 || info.Size() >= size {
+		t.Fatalf("expected partial copy, got %v, %v", info, err)
+	}
+}
+
+func TestCancelPreApplyRequests(t *testing.T) {
+	m := New(&state.State{CacheDir: t.TempDir(), TmpDir: t.TempDir()})
+	for _, name := range []string{"script", "legacy image"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cancel()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+					t.Error("request still running after cancellation")
+				}
+			}))
+			defer srv.Close()
+			var err error
+			if name == "script" {
+				_, err = m.FetchScript(ctx, srv.URL+"/install.sh")
+			} else {
+				_, err = m.readerBackdropImageURL(ctx, srv.URL+"/api/images/abc/download")
+			}
+			if err != context.Canceled {
+				t.Fatalf("request returned %v", err)
+			}
+		})
 	}
 }

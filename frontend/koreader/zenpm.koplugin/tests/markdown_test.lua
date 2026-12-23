@@ -11,6 +11,8 @@ local image_tap_callback
 local shown_image_viewer
 local painted_paragraphs = {}
 local scheduled_callbacks = {}
+local metrics_calls = 0
+local face_size = 22
 package.preload["gettext"] = function() return function(value) return value end end
 package.preload["ui/widget/imageviewer"] = function()
     return {
@@ -33,7 +35,11 @@ package.preload["ui/primitives"] = function()
         end,
         hit = function(_i, _j, _k, _l, _m, callback) image_tap_callback = callback end,
         paragraph = function() end,
-        paragraph_metrics = function(_i, _j, role) return 1, role == "heading" and 26 or 20 end,
+        rect = function() end,
+        paragraph_metrics = function(_i, _j, role)
+            metrics_calls = metrics_calls + 1
+            return 1, role == "heading" and 26 or 20
+        end,
         scrollable_paragraph = function(_i, text, _j, y, _k, _l, role, _m, opts)
             table.insert(painted_paragraphs, { text = text, y = y, role = role, bold = opts.bold })
         end,
@@ -42,6 +48,7 @@ end
 package.preload["ui/theme"] = function()
     return {
         scale = function(value) return value end,
+        face = function(role) return role .. face_size end,
     }
 end
 package.preload["ui/uimanager"] = function()
@@ -306,5 +313,74 @@ assert(os.remove(prepared_ref))
 assert(os.remove(prepared_file))
 assert(os.remove(pending_ref))
 assert(os.remove(pending_ref_2))
+
+-- Paints reuse measurements: a page turn must not re-measure the whole document.
+do
+    local cell_rows = {}
+    for row = 1, 50 do
+        table.insert(cell_rows, { "16.0 ms", "—", row % 2 == 0 and "even" or "odd" })
+    end
+    local blocks = {
+        { kind = "heading", level = 1, text = "v1.0.0" },
+        { kind = "paragraph", text = "Notes" },
+        { kind = "table", header = { "Scenario", "Time", "Parity" }, rows = cell_rows },
+    }
+    local view = { app = { state = {} } }
+    metrics_calls = 0
+    Renderer.render(view, {}, blocks, "", "", 0, 0, 300, 100, 0)
+    -- Repeated cells are measured once: 3 header cells and 4 distinct body cells.
+    assert(metrics_calls == 2 + 3 + 4, "first paint measured " .. metrics_calls)
+    metrics_calls = 0
+    local first_max = Renderer.render(view, {}, blocks, "", "", 0, 0, 300, 100, 0)
+    local scrolled_max = Renderer.render(view, {}, blocks, "", "", 0, 0, 300, 100, 200)
+    assert(metrics_calls == 0, "repaint re-measured " .. metrics_calls)
+    assert(first_max > 0 and scrolled_max == first_max)
+
+    Renderer.render(view, {}, blocks, "", "", 0, 0, 280, 100, 0)
+    assert(metrics_calls == 2 + 3 + 4, "width change must re-measure")
+    metrics_calls = 0
+    face_size = 24
+    Renderer.render(view, {}, blocks, "", "", 0, 0, 280, 100, 0)
+    face_size = 22
+    assert(metrics_calls == 2 + 3 + 4, "font change must re-measure")
+end
+
+-- Reusing measurements must not keep the previous view alive.
+do
+    local blocks = { { kind = "paragraph", text = "[link](guide.md)" } }
+    local weak = setmetatable({}, { __mode = "v" })
+    local function paint()
+        local view = { app = { state = {} } }
+        weak[1] = view
+        Renderer.render(view, {}, blocks, "", "", 0, 0, 300, 100, 0)
+    end
+    paint()
+    collectgarbage()
+    assert(weak[1] == nil)
+    paint()
+end
+
+-- An image that finishes downloading between paints of the same blocks is painted.
+do
+    local image_file
+    local queued = {}
+    local view = {
+        app = {
+            state = { show_readme_images = true },
+            cached_image_file = function() return image_file, false end,
+            queue_readme_image = function(_i, url) table.insert(queued, url) end,
+        },
+    }
+    local blocks = {
+        { kind = "paragraph", text = "Before" },
+        { kind = "image", alt = "Shot", url = "shot.png" },
+    }
+    painted_image = nil
+    Renderer.render(view, {}, blocks, "", "https://repo.example/", 0, 0, 100, 400, 0)
+    assert(#queued == 1 and painted_image == nil)
+    image_file = "shot.png"
+    Renderer.render(view, {}, blocks, "", "https://repo.example/", 0, 0, 100, 400, 0)
+    assert(painted_image and painted_image.file == "shot.png")
+end
 
 print("markdown tests passed")
