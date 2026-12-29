@@ -128,4 +128,8 @@ return {
         "Limit memory used by bug report logs and show where to report submission errors",
         "Fix: plugins failing to install when the zip name doesn't match the plugin folder, e.g. Paperdots",
     },
+    ["1.8.1"] = {
+        "Fix: installs and updates failing on Android because the ZenPM companion crashed",
+        "Remove leftover temporary folders that failed installs left in the plugins folder",
+    },
 }

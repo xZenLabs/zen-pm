@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/releases"
 	"github.com/xZenLabs/zen-pm/internal/repo"
@@ -54,7 +55,21 @@ func validKOReaderPatchFileName(name string) bool {
 	return strings.TrimSuffix(name, ".lua") != ""
 }
 
-var chmodInstallStage = (*os.Root).Chmod
+var chmodInstallStage = chmodOpenedDir
+
+// chmodOpenedDir changes the mode through an open descriptor (fchmod) rather
+// than os.Root.Chmod. Since Go 1.26.12, Root.Chmod issues fchmodat2 (Linux
+// 6.6), and Android's app seccomp policy kills the process with SIGSYS on that
+// syscall instead of returning ENOSYS, so Go's fallback never runs. Opening
+// through the Root keeps the lookup confined to it.
+func chmodOpenedDir(root *os.Root, name string, mode os.FileMode) error {
+	dir, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Chmod(mode)
+}
 
 func genericKOReaderInstaller(entry *repo.CatalogEntry) string {
 	if !packageHasPlatform(entry, "koreader") {
@@ -994,6 +1009,37 @@ func extractZip(asset *os.File, destination string) error {
 	return nil
 }
 
+const (
+	installStagePrefix = ".zenpm-install-"
+	// Older than any install in progress: operations run one at a time.
+	staleInstallStageAge = 10 * time.Minute
+)
+
+// removeStaleInstallStages deletes stage directories left by an install that
+// was killed before its deferred cleanup ran, as ZenPM 1.8.0 was on Android.
+// Backups are kept: a crash between the two renames leaves the previous
+// version only there.
+func removeStaleInstallStages(root *os.Root) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !strings.HasPrefix(name, installStagePrefix) || strings.HasSuffix(name, ".backup") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > staleInstallStageAge {
+			_ = root.RemoveAll(name)
+		}
+	}
+}
+
 // Keep the parent separate from the package-provided name. All changes,
 // including rollback, are relative to the same open directory.
 func replaceTree(source, directory, name string) error {
@@ -1005,7 +1051,8 @@ func replaceTree(source, directory, name string) error {
 		return err
 	}
 	defer root.Close()
-	stage := ".zenpm-install-" + rand.Text()
+	removeStaleInstallStages(root)
+	stage := installStagePrefix + rand.Text()
 	if err := root.Mkdir(stage, 0700); err != nil {
 		return err
 	}

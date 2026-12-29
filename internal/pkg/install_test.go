@@ -580,6 +580,66 @@ func TestReplaceTreeContinuesWhenStageChmodIsNotPermitted(t *testing.T) {
 	}
 }
 
+// The default stage chmod must go through an open descriptor: Root.Chmod
+// issues fchmodat2, which Android's seccomp policy answers with SIGSYS.
+func TestChmodOpenedDirSetsStageMode(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("stage", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodOpenedDir(root, "stage", 0755); err != nil {
+		t.Fatal(err)
+	}
+	info, err := root.Stat("stage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0755 {
+		t.Fatalf("stage mode = %o, want 755", got)
+	}
+}
+
+func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
+	root := t.TempDir()
+	update := filepath.Join(root, "update")
+	plugins := filepath.Join(root, "plugins")
+	if err := os.MkdirAll(update, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(update, "main.lua"), []byte("return {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{".zenpm-install-OLD", ".zenpm-install-NEW", ".zenpm-install-OLD.backup"} {
+		if err := os.MkdirAll(filepath.Join(plugins, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if name != ".zenpm-install-NEW" {
+			if err := os.Chtimes(filepath.Join(plugins, name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if err := replaceTree(update, plugins, "reader.koplugin"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		".zenpm-install-OLD":        false,
+		".zenpm-install-NEW":        true,
+		".zenpm-install-OLD.backup": true,
+		"reader.koplugin":           true,
+	} {
+		if _, err := os.Stat(filepath.Join(plugins, name)); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", name, err == nil, want)
+		}
+	}
+}
+
 func TestInstallGenericPluginReplacesConflictingPluginRecord(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "ZenPM")
 	t.Setenv("ZENPM_HOME", home)
