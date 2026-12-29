@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -592,6 +593,9 @@ func TestChmodOpenedDirSetsStageMode(t *testing.T) {
 	if err := root.Mkdir("stage", 0700); err != nil {
 		t.Fatal(err)
 	}
+	if reflect.ValueOf(chmodInstallStage).Pointer() != reflect.ValueOf(chmodOpenedDir).Pointer() {
+		t.Fatal("chmodInstallStage does not default to chmodOpenedDir")
+	}
 	if err := chmodOpenedDir(root, "stage", 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -634,8 +638,13 @@ func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A failing install must not remove the package directory either.
-	if err := replaceTree(update, plugins, installStagePrefix+"Other"); err == nil {
-		t.Fatal("replaceTree accepted a destination with the reserved stage prefix")
+	for _, name := range []string{
+		installStagePrefix + "ZYXWVUTSRQPONMLKJIHGFEDCBA",
+		installStagePrefix + "ZYXWVUTSRQPONMLKJIHGFEDCBA.backup",
+	} {
+		if err := replaceTree(update, plugins, name); err == nil {
+			t.Fatalf("replaceTree accepted the stage-shaped destination %q", name)
+		}
 	}
 	for name, want := range map[string]bool{
 		staleStage:             false,
@@ -647,6 +656,68 @@ func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(plugins, name)); (err == nil) != want {
 			t.Errorf("%s exists = %v, want %v", name, err == nil, want)
 		}
+	}
+}
+
+// A package an older version installed under the stage prefix stays updatable.
+func TestReplaceTreeUpdatesLegacyPrefixedDirectory(t *testing.T) {
+	root := t.TempDir()
+	update := filepath.Join(root, "update")
+	fonts := filepath.Join(root, "fonts")
+	legacy := installStagePrefix + "MyFont"
+	for _, dir := range []string{update, filepath.Join(fonts, legacy)} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(update, "new.ttf"), []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fonts, legacy, "old.ttf"), []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTree(update, fonts, legacy); err != nil {
+		t.Fatalf("replaceTree refused legacy directory %q: %v", legacy, err)
+	}
+	if _, err := os.Stat(filepath.Join(fonts, legacy, "new.ttf")); err != nil {
+		t.Fatalf("updated font missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fonts, legacy, "old.ttf")); !os.IsNotExist(err) {
+		t.Fatalf("old font still present: %v", err)
+	}
+}
+
+// An old stage is not abandoned while an install holds its lock.
+func TestRemoveStaleInstallStagesKeepsLockedStage(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	owned := installStagePrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	abandoned := installStagePrefix + "234567ABCDEFGHIJKLMNOPQRST"
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{owned, abandoned} {
+		if err := root.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := claimInstallStage(root, owned)
+	defer release()
+	if !installStageOwned(root, owned) {
+		t.Skip("filesystem does not support flock")
+	}
+
+	removeStaleInstallStages(root)
+	if _, err := root.Stat(owned); err != nil {
+		t.Errorf("locked stage removed: %v", err)
+	}
+	if _, err := root.Stat(abandoned); !os.IsNotExist(err) {
+		t.Errorf("abandoned stage kept: %v", err)
 	}
 }
 

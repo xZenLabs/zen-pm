@@ -1017,14 +1017,15 @@ const (
 	installStagePrefix = ".zenpm-install-"
 	// rand.Text returns 26 characters of the standard base32 alphabet.
 	installStageSuffixLen = 26
-	// Older than any install in progress: operations run one at a time.
+	// A stage must also be unlocked before it is removed; the age covers the
+	// moment between creating a stage and locking it.
 	staleInstallStageAge = 10 * time.Minute
 )
 
 // removeStaleInstallStages deletes stage directories left by an install that
 // was killed before its deferred cleanup ran, as ZenPM 1.8.0 was on Android.
-// Backups are kept: a crash between the two renames leaves the previous
-// version only there.
+// A stage whose lock a live install holds is kept, however old. Backups are
+// kept: a crash between the two renames leaves the previous version only there.
 func removeStaleInstallStages(root *os.Root) {
 	dir, err := root.Open(".")
 	if err != nil {
@@ -1040,7 +1041,11 @@ func removeStaleInstallStages(root *os.Root) {
 		if !entry.IsDir() || !isInstallStageName(name) {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > staleInstallStageAge {
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) <= staleInstallStageAge {
+			continue
+		}
+		if !installStageOwned(root, name) {
 			_ = root.RemoveAll(name)
 		}
 	}
@@ -1062,16 +1067,23 @@ func isInstallStageName(name string) bool {
 	return true
 }
 
+// isReservedInstallName reports whether name has the shape of a stage or of a
+// stage backup. Other names under the prefix, such as a font directory an
+// older version installed as .zenpm-install-MyFont, can still be replaced.
+func isReservedInstallName(name string) bool {
+	return isInstallStageName(name) || isInstallStageName(strings.TrimSuffix(name, ".backup"))
+}
+
 // Keep the parent separate from the package-provided name. All changes,
 // including rollback, are relative to the same open directory.
 func replaceTree(source, directory, name string) error {
 	if !validKOReaderResourceID(name) {
 		return fmt.Errorf("invalid install directory name %q", name)
 	}
-	// The prefix is reserved for stages, so stale-stage cleanup cannot reach
-	// an installed package.
-	if strings.HasPrefix(name, installStagePrefix) {
-		return fmt.Errorf("install directory name %q uses the reserved prefix %q", name, installStagePrefix)
+	// Stage-shaped names are reserved, so stale-stage cleanup cannot reach an
+	// installed package.
+	if isReservedInstallName(name) {
+		return fmt.Errorf("install directory name %q is reserved for install stages", name)
 	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
@@ -1084,6 +1096,8 @@ func replaceTree(source, directory, name string) error {
 		return err
 	}
 	defer root.RemoveAll(stage)
+	// Runs before the RemoveAll above.
+	defer claimInstallStage(root, stage)()
 	// PocketBook's storage mount does not support changing Unix mode bits.
 	if err := chmodInstallStage(root, stage, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
 		return err
