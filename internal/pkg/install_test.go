@@ -699,6 +699,40 @@ func TestReplaceTreeUpdatesLegacyPrefixedDirectory(t *testing.T) {
 	}
 }
 
+// A package entry named like the stage marker is installed as shipped.
+func TestReplaceTreeKeepsPackageEntryNamedLikeStageMarker(t *testing.T) {
+	for _, asDir := range []bool{false, true} {
+		root := t.TempDir()
+		update := filepath.Join(root, "update")
+		plugins := filepath.Join(root, "plugins")
+		for _, dir := range []string{update, plugins} {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		entry := filepath.Join(update, installStageMarker)
+		if asDir {
+			if err := os.MkdirAll(entry, 0755); err != nil {
+				t.Fatal(err)
+			}
+			entry = filepath.Join(entry, "data.lua")
+		}
+		if err := os.WriteFile(entry, []byte("package"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceTree(update, plugins, "reader.koplugin"); err != nil {
+			t.Fatalf("asDir=%v: %v", asDir, err)
+		}
+		installed := filepath.Join(plugins, "reader.koplugin", installStageMarker)
+		if asDir {
+			installed = filepath.Join(installed, "data.lua")
+		}
+		if data, err := os.ReadFile(installed); err != nil || string(data) != "package" {
+			t.Fatalf("asDir=%v: package entry = %q, %v", asDir, data, err)
+		}
+	}
+}
+
 // An old stage is not abandoned while an install holds its lock.
 func TestRemoveStaleInstallStagesKeepsLockedStage(t *testing.T) {
 	dir := t.TempDir()

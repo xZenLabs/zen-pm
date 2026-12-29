@@ -1034,10 +1034,14 @@ func zipEntryFromWindows(file *zip.File) bool {
 
 const (
 	installStagePrefix = ".zenpm-install-"
-	// installStageMarker is a file replaceTree keeps inside a stage until just
-	// before publishing it. The sweep removes only directories that hold it,
-	// so a package directory that happens to have a stage-shaped name is kept.
+	// installStageMarker is a file replaceTree keeps inside every stage. The
+	// sweep removes only directories that hold it, so a package directory
+	// that happens to have a stage-shaped name is kept.
 	installStageMarker = ".zenpm-install-stage"
+	// installStagePayload is the stage subdirectory that holds the package
+	// files and is published, so no package entry, not even one named like
+	// the marker, shares a directory with the marker.
+	installStagePayload = "payload"
 	// rand.Text returns 26 characters of the standard base32 alphabet.
 	installStageSuffixLen = 26
 	// A stage must also be unlocked before it is removed; the age covers the
@@ -1129,18 +1133,18 @@ func replaceTree(source, directory, name string) error {
 	defer root.RemoveAll(stage)
 	// Runs before the RemoveAll above.
 	defer claimInstallStage(root, stage)()
+	if err := root.WriteFile(filepath.Join(stage, installStageMarker), nil, 0644); err != nil {
+		return err
+	}
+	payload := filepath.Join(stage, installStagePayload)
+	if err := root.Mkdir(payload, 0755); err != nil {
+		return err
+	}
 	// PocketBook's storage mount does not support changing Unix mode bits.
-	if err := chmodInstallStage(root, stage, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
+	if err := chmodInstallStage(root, payload, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	marker := filepath.Join(stage, installStageMarker)
-	if err := root.WriteFile(marker, nil, 0644); err != nil {
-		return err
-	}
-	if err := copyTree(source, root, stage); err != nil {
-		return err
-	}
-	if err := root.Remove(marker); err != nil {
+	if err := copyTree(source, root, payload); err != nil {
 		return err
 	}
 
@@ -1153,7 +1157,7 @@ func replaceTree(source, directory, name string) error {
 	} else {
 		hadDestination = true
 	}
-	if err := root.Rename(stage, name); err != nil {
+	if err := root.Rename(payload, name); err != nil {
 		if hadDestination {
 			if restoreErr := root.Rename(backup, name); restoreErr != nil {
 				return fmt.Errorf("replace tree: %v; restore previous tree: %w", err, restoreErr)
