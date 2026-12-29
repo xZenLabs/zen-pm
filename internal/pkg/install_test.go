@@ -620,12 +620,19 @@ func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
 	}
 	staleStage := installStagePrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	freshStage := installStagePrefix + "234567ABCDEFGHIJKLMNOPQRST"
-	// A package directory an older version could install under the prefix.
+	// Package directories an older version could install under the prefix,
+	// one of them stage-shaped but without the stage marker.
 	installed := installStagePrefix + "MyFont"
+	stageShaped := installStagePrefix + "QRSTUVWXYZ234567ABCDEFGHIJ"
 	old := time.Now().Add(-time.Hour)
-	for _, name := range []string{staleStage, freshStage, staleStage + ".backup", installed} {
+	for _, name := range []string{staleStage, freshStage, staleStage + ".backup", installed, stageShaped} {
 		if err := os.MkdirAll(filepath.Join(plugins, name), 0755); err != nil {
 			t.Fatal(err)
+		}
+		if name == staleStage || name == freshStage {
+			if err := os.WriteFile(filepath.Join(plugins, name, installStageMarker), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if name != freshStage {
 			if err := os.Chtimes(filepath.Join(plugins, name), old, old); err != nil {
@@ -636,6 +643,9 @@ func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
 
 	if err := replaceTree(update, plugins, "reader.koplugin"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(plugins, "reader.koplugin", installStageMarker)); !os.IsNotExist(err) {
+		t.Fatalf("published package kept the stage marker: %v", err)
 	}
 	// A failing install must not remove the package directory either.
 	for _, name := range []string{
@@ -651,6 +661,7 @@ func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
 		freshStage:             true,
 		staleStage + ".backup": true,
 		installed:              true,
+		stageShaped:            true,
 		"reader.koplugin":      true,
 	} {
 		if _, err := os.Stat(filepath.Join(plugins, name)); (err == nil) != want {
@@ -700,6 +711,9 @@ func TestRemoveStaleInstallStagesKeepsLockedStage(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	for _, name := range []string{owned, abandoned} {
 		if err := root.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.WriteFile(filepath.Join(name, installStageMarker), nil, 0644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {

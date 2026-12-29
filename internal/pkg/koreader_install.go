@@ -1015,6 +1015,10 @@ func extractZip(asset *os.File, destination string) error {
 
 const (
 	installStagePrefix = ".zenpm-install-"
+	// installStageMarker is a file replaceTree keeps inside a stage until just
+	// before publishing it. The sweep removes only directories that hold it,
+	// so a package directory that happens to have a stage-shaped name is kept.
+	installStageMarker = ".zenpm-install-stage"
 	// rand.Text returns 26 characters of the standard base32 alphabet.
 	installStageSuffixLen = 26
 	// A stage must also be unlocked before it is removed; the age covers the
@@ -1024,8 +1028,9 @@ const (
 
 // removeStaleInstallStages deletes stage directories left by an install that
 // was killed before its deferred cleanup ran, as ZenPM 1.8.0 was on Android.
-// A stage whose lock a live install holds is kept, however old. Backups are
-// kept: a crash between the two renames leaves the previous version only there.
+// Only directories holding the stage marker are removed, and a stage whose
+// lock a live install holds is kept, however old. Backups are kept: a crash
+// between the two renames leaves the previous version only there.
 func removeStaleInstallStages(root *os.Root) {
 	dir, err := root.Open(".")
 	if err != nil {
@@ -1045,10 +1050,17 @@ func removeStaleInstallStages(root *os.Root) {
 		if err != nil || time.Since(info.ModTime()) <= staleInstallStageAge {
 			continue
 		}
-		if !installStageOwned(root, name) {
+		if isMarkedInstallStage(root, name) && !installStageOwned(root, name) {
 			_ = root.RemoveAll(name)
 		}
 	}
+}
+
+// isMarkedInstallStage reports whether the directory holds the regular marker
+// file replaceTree writes into every stage.
+func isMarkedInstallStage(root *os.Root, name string) bool {
+	info, err := root.Lstat(filepath.Join(name, installStageMarker))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // isInstallStageName reports whether name has the exact shape replaceTree
@@ -1102,7 +1114,14 @@ func replaceTree(source, directory, name string) error {
 	if err := chmodInstallStage(root, stage, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
+	marker := filepath.Join(stage, installStageMarker)
+	if err := root.WriteFile(marker, nil, 0644); err != nil {
+		return err
+	}
 	if err := copyTree(source, root, stage); err != nil {
+		return err
+	}
+	if err := root.Remove(marker); err != nil {
 		return err
 	}
 
