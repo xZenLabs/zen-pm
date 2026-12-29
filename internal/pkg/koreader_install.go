@@ -965,15 +965,19 @@ func extractZip(asset *os.File, destination string) error {
 	}
 	defer root.Close()
 	for _, file := range reader.File {
-		entryName := strings.TrimPrefix(file.Name, "./")
-		if file.FileInfo().IsDir() {
+		// Archives made by Windows tools (e.g. PowerShell's Compress-Archive)
+		// use backslash separators and mark directories only by a trailing
+		// backslash. Normalize before validating so "..\" is still rejected.
+		entryName := strings.TrimPrefix(strings.ReplaceAll(file.Name, `\`, "/"), "./")
+		isDir := file.FileInfo().IsDir() || strings.HasSuffix(entryName, "/")
+		if isDir {
 			entryName = strings.TrimSuffix(entryName, "/")
 		}
 		name, err := filepath.Localize(entryName)
 		if err != nil {
 			return fmt.Errorf("ZIP contains unsafe path %q: %w", file.Name, err)
 		}
-		if file.FileInfo().IsDir() {
+		if isDir {
 			if err := root.MkdirAll(name, 0755); err != nil {
 				return err
 			}
@@ -1011,6 +1015,8 @@ func extractZip(asset *os.File, destination string) error {
 
 const (
 	installStagePrefix = ".zenpm-install-"
+	// rand.Text returns 26 characters of the standard base32 alphabet.
+	installStageSuffixLen = 26
 	// Older than any install in progress: operations run one at a time.
 	staleInstallStageAge = 10 * time.Minute
 )
@@ -1031,7 +1037,7 @@ func removeStaleInstallStages(root *os.Root) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() || !strings.HasPrefix(name, installStagePrefix) || strings.HasSuffix(name, ".backup") {
+		if !entry.IsDir() || !isInstallStageName(name) {
 			continue
 		}
 		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > staleInstallStageAge {
@@ -1040,11 +1046,32 @@ func removeStaleInstallStages(root *os.Root) {
 	}
 }
 
+// isInstallStageName reports whether name has the exact shape replaceTree
+// gives a stage: the prefix and a rand.Text suffix. Anything else, including
+// a package directory an older version installed under the prefix, is kept.
+func isInstallStageName(name string) bool {
+	suffix, ok := strings.CutPrefix(name, installStagePrefix)
+	if !ok || len(suffix) != installStageSuffixLen {
+		return false
+	}
+	for _, c := range suffix {
+		if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
 // Keep the parent separate from the package-provided name. All changes,
 // including rollback, are relative to the same open directory.
 func replaceTree(source, directory, name string) error {
 	if !validKOReaderResourceID(name) {
 		return fmt.Errorf("invalid install directory name %q", name)
+	}
+	// The prefix is reserved for stages, so stale-stage cleanup cannot reach
+	// an installed package.
+	if strings.HasPrefix(name, installStagePrefix) {
+		return fmt.Errorf("install directory name %q uses the reserved prefix %q", name, installStagePrefix)
 	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {

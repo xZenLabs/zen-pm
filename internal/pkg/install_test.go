@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -613,12 +614,16 @@ func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(update, "main.lua"), []byte("return {}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	staleStage := installStagePrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	freshStage := installStagePrefix + "234567ABCDEFGHIJKLMNOPQRST"
+	// A package directory an older version could install under the prefix.
+	installed := installStagePrefix + "MyFont"
 	old := time.Now().Add(-time.Hour)
-	for _, name := range []string{".zenpm-install-OLD", ".zenpm-install-NEW", ".zenpm-install-OLD.backup"} {
+	for _, name := range []string{staleStage, freshStage, staleStage + ".backup", installed} {
 		if err := os.MkdirAll(filepath.Join(plugins, name), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if name != ".zenpm-install-NEW" {
+		if name != freshStage {
 			if err := os.Chtimes(filepath.Join(plugins, name), old, old); err != nil {
 				t.Fatal(err)
 			}
@@ -628,14 +633,35 @@ func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
 	if err := replaceTree(update, plugins, "reader.koplugin"); err != nil {
 		t.Fatal(err)
 	}
+	// A failing install must not remove the package directory either.
+	if err := replaceTree(update, plugins, installStagePrefix+"Other"); err == nil {
+		t.Fatal("replaceTree accepted a destination with the reserved stage prefix")
+	}
 	for name, want := range map[string]bool{
-		".zenpm-install-OLD":        false,
-		".zenpm-install-NEW":        true,
-		".zenpm-install-OLD.backup": true,
-		"reader.koplugin":           true,
+		staleStage:             false,
+		freshStage:             true,
+		staleStage + ".backup": true,
+		installed:              true,
+		"reader.koplugin":      true,
 	} {
 		if _, err := os.Stat(filepath.Join(plugins, name)); (err == nil) != want {
 			t.Errorf("%s exists = %v, want %v", name, err == nil, want)
+		}
+	}
+}
+
+func TestIsInstallStageNameMatchesGeneratedNames(t *testing.T) {
+	if name := installStagePrefix + rand.Text(); !isInstallStageName(name) {
+		t.Fatalf("generated stage %q not recognized", name)
+	}
+	for _, name := range []string{
+		installStagePrefix + "MyFont",
+		installStagePrefix + "abcdefghijklmnopqrstuvwxyz",
+		installStagePrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ.backup",
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+	} {
+		if isInstallStageName(name) {
+			t.Errorf("isInstallStageName(%q) = true", name)
 		}
 	}
 }
@@ -1194,6 +1220,34 @@ func TestKOReaderZIPRejectsUnsafeNamesAndAllowsDirectories(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "folder", "file")); err != nil || string(data) != "safe" {
 		t.Fatalf("extracted file = %q, %v", data, err)
+	}
+}
+
+// Windows tools such as PowerShell's Compress-Archive write backslash
+// separators, and mark directories with a trailing backslash only.
+func TestKOReaderZIPAcceptsWindowsSeparators(t *testing.T) {
+	root := t.TempDir()
+	archive := zipContents(t, map[string]string{
+		`plugin.koplugin\icons\`:          "",
+		`plugin.koplugin\main.lua`:        "main",
+		`plugin.koplugin\icons\set\a.svg`: "<svg/>",
+	})
+	if err := extractZip(assetFile(t, archive), root); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"plugin.koplugin/main.lua":        "main",
+		"plugin.koplugin/icons/set/a.svg": "<svg/>",
+	} {
+		if data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name))); err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v; want %q", name, data, err, want)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 || entries[0].Name() != "plugin.koplugin" {
+		t.Fatalf("archive root entries = %v, %v; want only plugin.koplugin", entries, err)
+	}
+	if err := extractZip(assetFile(t, zipContents(t, map[string]string{`..\outside`: "bad"})), t.TempDir()); err == nil {
+		t.Error(`ZIP entry "..\outside" was accepted`)
 	}
 }
 

@@ -66,7 +66,12 @@ updates** in ZenPM only if you want in-app beta updates.
 
 ### Kindle standalone
 
->Note: There is really no reason to use the kindle standalone version. You should just install KOReader/ZenOS and use it from there.
+> **Note:** Most users should install KOReader or ZenOS and use the ZenPM
+> KOReader plugin instead. The standalone app requires a jailbreak that
+> provides root access, such as WinterBreak or AdBreak. Do not install it on
+> newer jailbreaks without root access or on KPM-managed devices. See the
+> [installation guide](docs/installation.md) for the hotfix and launcher
+> requirements.
 
 Most of the Kindle standalone frontend is based on work from the
 [KindleForge project](https://github.com/KindleTweaks/KindleForge).
