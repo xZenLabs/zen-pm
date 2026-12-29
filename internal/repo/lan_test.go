@@ -65,6 +65,42 @@ func TestLANFeedCanonicalHost(t *testing.T) {
 	}
 }
 
+func TestLANFeedPinnedDestination(t *testing.T) {
+	for _, tc := range []struct {
+		pinPort, sourcePort, ip, authority, want string
+	}{
+		{"", ":443", "192.168.1.5", "example.com:443", "192.168.1.5:443"},
+		{":443", "", "192.168.1.5", "example.com:443", "192.168.1.5:443"},
+		{":8443", ":8443", "fd00::5", "example.com:8443", "[fd00::5]:8443"},
+	} {
+		t.Run("pin"+tc.pinPort+"_source"+tc.sourcePort, func(t *testing.T) {
+			home := t.TempDir()
+			data := fmt.Sprintf(`{"url":"https://example.com%s/feed/","ip":"%s"}`, tc.pinPort, tc.ip)
+			if err := os.WriteFile(filepath.Join(home, "lan-repository.json"), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			stop := errors.New("captured dial")
+			var got string
+			f := loadLANFeedWithDial(home, func(_ context.Context, _, addr string) (net.Conn, error) {
+				got = addr
+				return nil, stop
+			})
+			if !f.matches("https://example.com"+tc.sourcePort+"/feed/") || f.matches("https://example.com:9443/feed/") {
+				t.Fatal("incorrect HTTPS port comparison")
+			}
+			for _, addr := range []string{"example.com:9443", "other.example:443"} {
+				if _, err := f.transport.DialContext(t.Context(), "tcp", addr); err == nil || got != "" {
+					t.Fatalf("unexpected authority accepted: %s", addr)
+				}
+			}
+			_, err := f.transport.DialContext(t.Context(), "tcp", tc.authority)
+			if !errors.Is(err, stop) || got != tc.want {
+				t.Fatalf("dialed %q, want %q: %v", got, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestRegistryFallbackUsesCatalogFetcher(t *testing.T) {
 	const base = "https://example.com/feed/"
 	var requests []string
@@ -125,7 +161,7 @@ func TestLANFeedRefreshAndDownload(t *testing.T) {
 	if New(st).lan != nil {
 		t.Fatal("stored source alone must not grant LAN access")
 	}
-	if err := os.WriteFile(filepath.Join(st.Home, "lan-repository.json"), []byte(`{"url":"https://example.com/feed","ip":"192.168.1.5"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(st.Home, "lan-repository.json"), []byte(`{"url":"https://example.com:443/feed","ip":"192.168.1.5"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m := New(st)
@@ -157,16 +193,16 @@ func TestLANFeedRefreshAndDownload(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	// Use the test server's socket and CA, keeping hostname verification on.
+	// Redirect only the final socket dial, after authority checking and pinning.
+	m.lan = loadLANFeedWithDial(st.Home, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "192.168.1.5:443" {
+			return nil, fmt.Errorf("unexpected pinned destination %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	})
 	tr := m.lan.transport
 	tr.TLSClientConfig.RootCAs = x509.NewCertPool()
 	tr.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr != "example.com:443" {
-			return nil, fmt.Errorf("unexpected authority %s", addr)
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
-	}
 	if err := m.Refresh(); err != nil {
 		t.Fatal(err)
 	}

@@ -32,6 +32,11 @@ type lanFeed struct {
 }
 
 func loadLANFeed(home string) *lanFeed {
+	dialer := &net.Dialer{Timeout: 30 * time.Second}
+	return loadLANFeedWithDial(home, dialer.DialContext)
+}
+
+func loadLANFeedWithDial(home string, dial func(context.Context, string, string) (net.Conn, error)) *lanFeed {
 	if home == "" {
 		return nil
 	}
@@ -56,10 +61,7 @@ func loadLANFeed(home string) *lanFeed {
 		return nil
 	}
 	base.Path = strings.TrimSuffix(base.Path, "/") + "/"
-	port := base.Port()
-	if port == "" {
-		port = "443"
-	}
+	port := httpsPort(base)
 	host, err := idna.Lookup.ToASCII(base.Hostname())
 	if err != nil || !repohttp.PublicHost(host) || net.ParseIP(host) != nil {
 		log.Warn("Invalid LAN repository hostname")
@@ -70,13 +72,12 @@ func loadLANFeed(home string) *lanFeed {
 	// public connection pool or fallback to an unpinned address.
 	transport := cabundle.Client(repositoryFetchTimeout).Transport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	dialer := net.Dialer{Timeout: 30 * time.Second}
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		name, dialPort, err := net.SplitHostPort(addr)
 		if err != nil || dialPort != port || !sameLANHost(name, host) {
 			return nil, fmt.Errorf("unexpected LAN repository authority")
 		}
-		return dialer.DialContext(ctx, network, address)
+		return dial(ctx, network, address)
 	}
 	return &lanFeed{base: base, hostname: host, transport: transport}
 }
@@ -100,8 +101,15 @@ func (f *lanFeed) matches(base string) bool {
 	return err == nil && u.Scheme == "https" && f.sameAuthority(u) && u.RawQuery == "" && !u.ForceQuery && cleanFeedPath(u) && strings.TrimSuffix(u.Path, "/")+"/" == f.base.Path
 }
 
+func httpsPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	return "443"
+}
+
 func (f *lanFeed) sameAuthority(u *url.URL) bool {
-	return u.Port() == f.base.Port() && sameLANHost(u.Hostname(), f.hostname)
+	return httpsPort(u) == httpsPort(f.base) && sameLANHost(u.Hostname(), f.hostname)
 }
 
 func (f *lanFeed) RoundTrip(req *http.Request) (*http.Response, error) {
