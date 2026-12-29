@@ -965,10 +965,20 @@ func extractZip(asset *os.File, destination string) error {
 	}
 	defer root.Close()
 	for _, file := range reader.File {
+		// Checked before the name decides the entry is a directory, so a
+		// symlink named with a trailing separator is still rejected.
+		if file.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("ZIP contains unsupported symlink %q", file.Name)
+		}
+		entryName := file.Name
 		// Archives made by Windows tools (e.g. PowerShell's Compress-Archive)
 		// use backslash separators and mark directories only by a trailing
-		// backslash. Normalize before validating so "..\" is still rejected.
-		entryName := strings.TrimPrefix(strings.ReplaceAll(file.Name, `\`, "/"), "./")
+		// backslash. Elsewhere a backslash is a filename character. Normalize
+		// before validating so "..\" is still rejected.
+		if zipEntryFromWindows(file) {
+			entryName = strings.ReplaceAll(entryName, `\`, "/")
+		}
+		entryName = strings.TrimPrefix(entryName, "./")
 		isDir := file.FileInfo().IsDir() || strings.HasSuffix(entryName, "/")
 		if isDir {
 			entryName = strings.TrimSuffix(entryName, "/")
@@ -982,9 +992,6 @@ func extractZip(asset *os.File, destination string) error {
 				return err
 			}
 			continue
-		}
-		if file.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("ZIP contains unsupported symlink %q", file.Name)
 		}
 		if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			return err
@@ -1011,6 +1018,18 @@ func extractZip(asset *os.File, destination string) error {
 		}
 	}
 	return nil
+}
+
+// zipEntryFromWindows reports whether the entry's "version made by" host is a
+// Windows filesystem, where a backslash in its name is a path separator.
+// .NET's ZipArchive, behind PowerShell's Compress-Archive, writes host 0 on
+// Windows and 3 (Unix) elsewhere. Info-ZIP writes 11 for NTFS.
+func zipEntryFromWindows(file *zip.File) bool {
+	switch file.CreatorVersion >> 8 {
+	case 0, 10, 11, 14: // MS-DOS/FAT, NTFS (PKWARE), NTFS (Info-ZIP), VFAT
+		return true
+	}
+	return false
 }
 
 const (

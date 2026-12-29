@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1336,6 +1337,36 @@ func TestKOReaderZIPAcceptsWindowsSeparators(t *testing.T) {
 	}
 }
 
+// On a Unix host a backslash is part of the filename, so names that differ
+// only by "\" and "/" stay distinct.
+func TestKOReaderZIPKeepsBackslashesFromUnixArchives(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a backslash is a separator on Windows")
+	}
+	root := t.TempDir()
+	archive := unixZipContents(t, map[string]fs.FileMode{
+		`pkg/a\b`: 0644,
+		"pkg/a/b": 0644,
+	})
+	if err := extractZip(assetFile(t, archive), root); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{`pkg/a\b`, "pkg/a/b"} {
+		if data, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(data) != name {
+			t.Errorf("%s = %q, %v", name, data, err)
+		}
+	}
+}
+
+func TestKOReaderZIPRejectsSymlinksNamedLikeDirectories(t *testing.T) {
+	for _, name := range []string{"link", "link/", `link\`} {
+		archive := unixZipContents(t, map[string]fs.FileMode{name: fs.ModeSymlink | 0777})
+		if err := extractZip(assetFile(t, archive), t.TempDir()); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Errorf("symlink entry %q: err = %v, want symlink rejection", name, err)
+		}
+	}
+}
+
 func TestNativeKOReaderInstallerClassifiesPackagesWithoutScripts(t *testing.T) {
 	manager := &Manager{plat: "host"}
 	patch := &repo.CatalogEntry{
@@ -1384,6 +1415,32 @@ func zipContents(t *testing.T, files map[string]string) []byte {
 			t.Fatal(err)
 		}
 		if _, err := io.WriteString(entry, contents); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// unixZipContents writes entries with a Unix "version made by" host and the
+// given modes; each entry other than a "/"-suffixed one contains its name.
+func unixZipContents(t *testing.T, files map[string]fs.FileMode) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	archive := zip.NewWriter(&out)
+	for name, mode := range files {
+		header := &zip.FileHeader{Name: name}
+		header.SetMode(mode)
+		entry, err := archive.CreateHeader(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(name, "/") {
+			continue // the writer refuses contents for directory-shaped names
+		}
+		if _, err := io.WriteString(entry, name); err != nil {
 			t.Fatal(err)
 		}
 	}
