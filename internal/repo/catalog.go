@@ -516,6 +516,10 @@ func readerBackdropNSFW(tags []string) bool {
 // FetchCatalog downloads the repo catalog, auto-detecting between ZenPM manifest.json
 // and KindleForge registry.json formats.
 func FetchCatalog(repoName, repoURL string, priority int, cacheDir string) ([]*CatalogEntry, error) {
+	return fetchCatalog(repoName, repoURL, priority, cacheDir, fetchBytes)
+}
+
+func fetchCatalog(repoName, repoURL string, priority int, cacheDir string, fetch func(string) ([]byte, error)) ([]*CatalogEntry, error) {
 	if IsReaderBackdropRepo(repoName, repoURL) {
 		return fetchReaderBackdropCatalog(repoName, repoURL, priority, cacheDir)
 	}
@@ -529,7 +533,7 @@ func FetchCatalog(repoName, repoURL string, priority int, cacheDir string) ([]*C
 		return nil, err
 	}
 	log.Infof("Fetching %s", manifestURL)
-	data, err := fetchBytes(manifestURL)
+	data, err := fetch(manifestURL)
 	if err != nil {
 		if !shouldTryRegistryFallback(err) {
 			return nil, fmt.Errorf("fetch %s: %w", manifestURL, err)
@@ -1579,7 +1583,8 @@ func parsePEMPubKey(pemData string) ed25519.PublicKey {
 
 // VerifyRepoSignature fetches manifest.json and manifest.json.sig from repoURL and verifies
 // the Ed25519 signature. Returns "signed" if valid, "warn-unsigned" otherwise.
-func VerifyRepoSignature(repoURL string) (string, error) {
+func (m *Manager) VerifyRepoSignature(repoURL string) (string, error) {
+	fetch := m.metadataFetcher(repoURL)
 	pk := KnownRepoPubKey()
 	if pk == nil {
 		log.Warnf("VerifyRepoSignature: no public key configured")
@@ -1595,14 +1600,14 @@ func VerifyRepoSignature(repoURL string) (string, error) {
 		return "warn-unsigned", err
 	}
 
-	manifestData, err := fetchBytes(manifestURL)
+	manifestData, err := fetch(manifestURL)
 	if err != nil {
 		log.Infof("VerifyRepoSignature: fetch manifest.json failed: %v", err)
 		return "warn-unsigned", fmt.Errorf("fetch manifest.json: %w", err)
 	}
 	log.Infof("VerifyRepoSignature: fetched manifest.json (%d bytes)", len(manifestData))
 
-	sigHex, err := fetchBytes(sigURL)
+	sigHex, err := fetch(sigURL)
 	if err != nil {
 		log.Infof("VerifyRepoSignature: no manifest.json.sig: %v", err)
 		return "warn-unsigned", fmt.Errorf("no manifest.json.sig: %w", err)

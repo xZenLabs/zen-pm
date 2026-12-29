@@ -198,7 +198,7 @@ func (m *Manager) resolveInstallAssetURL(ctx context.Context, entry *repo.Catalo
 		}
 	}
 	if assetURL == "" && usesSourcePackage(entry) && strings.TrimSpace(releaseTag) != "" && strings.TrimSpace(entry.VersionsURL) != "" {
-		items, err := releases.FetchVersionsContext(ctx, entry.VersionsURL)
+		items, err := m.repos.FetchVersions(ctx, entry)
 		if err != nil {
 			return "", "", err
 		}
@@ -225,7 +225,11 @@ func (m *Manager) resolveInstallAssetURL(ctx context.Context, entry *repo.Catalo
 		if versionsURL == "" {
 			return "", "", fmt.Errorf("package %q has no versions metadata", entry.ID)
 		}
-		_, releaseAsset, err := releases.ResolveVersionsAssetContext(ctx, versionsURL, releaseTag, assetName)
+		items, err := m.repos.FetchVersions(ctx, entry)
+		if err != nil {
+			return "", "", err
+		}
+		_, releaseAsset, err := releases.FindVersionsAsset(items, releaseTag, assetName)
 		if err != nil {
 			return "", "", err
 		}

@@ -95,3 +95,35 @@ Future modes:
 - warn: allow unsigned with warnings.
 - strict: require valid signatures.
 - off: skip verification (development only).
+
+## Opting into a self-hosted HTTPS feed on a LAN
+
+By default ZenPM refuses connections to private repository addresses, even
+when the URL has a public DNS name. A device owner can pin **one** static
+ZenPM feed by creating `lan-repository.json` in `ZENPM_HOME` (for KOReader,
+`settings/ZenPM/` under its data directory). For example:
+
+```json
+{
+  "url": "https://books.example.org/zenpm/",
+  "ip": "192.168.1.20"
+}
+```
+
+Restart the backend, then add the same URL under **Sources → Add Source**
+and refresh. The frontend must be able to resolve the name when detecting
+the source. Use a stable address and a TLS certificate the device trusts
+for that hostname. To revoke the pin, delete the file and restart the
+backend. An absent or invalid file grants no LAN access.
+
+- The pin grants access to that HTTPS directory, not the rest of the site.
+  Use a dedicated static directory, a DNS hostname accepted by Add Source,
+  and one private IPv4 or IPv6 address (not a subnet, loopback or link-local).
+- Host the manifest, optional signature, versions indexes and KOReader ZIP
+  assets under the same directory. Use simple paths without escaping,
+  redirects or query strings. The backend connects directly to the pinned
+  IP and still verifies TLS against the hostname. It does not use a proxy.
+- The pin is not a signature or automatic trust decision. Normal source
+  warnings still apply. Neither a source URL nor a package can set the pin.
+  This option does not change ZenPM's self-updater or grant LAN access to
+  install scripts or unrelated sources.

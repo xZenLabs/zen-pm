@@ -1,0 +1,137 @@
+package repo
+
+import (
+	"context"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xZenLabs/zen-pm/internal/state"
+)
+
+func TestLANFeedRequiresLocalOptIn(t *testing.T) {
+	home := t.TempDir()
+	if loadLANFeed(home) != nil {
+		t.Fatal("LAN enabled by default")
+	}
+	for _, data := range []string{
+		`{`,
+		`{"url":"http://example.com/feed/","ip":"192.168.1.5"}`,
+		`{"url":"https://example.com/","ip":"192.168.1.5"}`,
+		`{"url":"https://example.com/feed/../","ip":"192.168.1.5"}`,
+		`{"url":"https://example.com/feed/","ip":"127.0.0.1"}`,
+		`{"url":"https://example.com/feed/","ip":"169.254.1.1"}`,
+		`{"url":"https://example.com/feed/","ip":"::1"}`,
+		`{"url":"https://example.com/feed/","ip":"8.8.8.8"}`,
+		`{"url":"https://example.com/feed/","ip":"192.168.1.0/24"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(home, "lan-repository.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if loadLANFeed(home) != nil {
+			t.Errorf("accepted %q", data)
+		}
+	}
+}
+
+func TestLANFeedRefreshAndDownload(t *testing.T) {
+	const base = "https://example.com/feed/"
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteRepos([]state.RepoEntry{{Name: "home", URL: base, Priority: 100, Trust: "warn-unsigned"}}); err != nil {
+		t.Fatal(err)
+	}
+	if New(st).lan != nil {
+		t.Fatal("stored source alone must not grant LAN access")
+	}
+	if err := os.WriteFile(filepath.Join(st.Home, "lan-repository.json"), []byte(`{"url":"https://example.com/feed","ip":"192.168.1.5"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st)
+	if m.lan == nil || m.lan.transport.Proxy != nil || m.lan.transport.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("expected isolated HTTPS transport")
+	}
+	if m.lan.matches(base + "other/") {
+		t.Fatal("unexpected source match")
+	}
+	if f, err := m.entryFeed(&CatalogEntry{Repo: "other", VersionsURL: base + "versions.json"}); err != nil || f != nil {
+		t.Fatal("pin leaked to unrelated catalog")
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
+			t.Error("TLS or Host did not use the configured name")
+		}
+		switch r.URL.Path {
+		case "/feed/manifest.json":
+			io.WriteString(w, `{"packages":[{"id":"demo","name":"Demo","platforms":["koreader"],"versions_url":"versions.json"}]}`)
+		case "/feed/versions.json":
+			io.WriteString(w, `{"releases":[{"tag_name":"v1","assets":[{"name":"demo.zip","url":"https://example.com/feed/demo.zip"}]}]}`)
+		case "/feed/demo.zip":
+			io.WriteString(w, "archive")
+		case "/feed/redirect":
+			http.Redirect(w, r, "/feed/demo.zip", http.StatusFound)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	// Use the test server's socket and CA, keeping hostname verification on.
+	tr := m.lan.transport
+	tr.TLSClientConfig.RootCAs = x509.NewCertPool()
+	tr.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "example.com:443" {
+			return nil, fmt.Errorf("unexpected authority %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	if err := m.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := m.ReadCatalog()
+	if err != nil || len(catalog) != 1 {
+		t.Fatalf("catalog: %v, %v", catalog, err)
+	}
+	entry := catalog[0]
+	versions, err := m.FetchVersions(t.Context(), entry)
+	if err != nil || len(versions) != 1 || len(versions[0].Assets) != 1 {
+		t.Fatalf("versions: %v, %v", versions, err)
+	}
+	file, err := os.CreateTemp(t.TempDir(), "asset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := m.FetchPackageFile(entry, versions[0].Assets[0].URL, file); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file.Name()); err != nil || string(got) != "archive" {
+		t.Fatalf("archive: %q, %v", got, err)
+	}
+	client := m.lan.client(time.Second)
+	for _, target := range []string{
+		"http://example.com/feed/demo.zip", "https://other.example/feed/demo.zip",
+		"https://example.com:8443/feed/demo.zip", "https://example.com/feeds/demo.zip",
+		base + "../demo.zip", base + "%2e%2e/demo.zip", base + "demo.zip?query", base + "redirect",
+	} {
+		resp, err := client.Get(target)
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("accepted %s", target)
+		} else if !strings.Contains(err.Error(), "LAN repository") {
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+}

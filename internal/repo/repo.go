@@ -18,6 +18,7 @@ import (
 // Manager wraps all repository operations.
 type Manager struct {
 	st        *state.State
+	lan       *lanFeed
 	catalogMu sync.Mutex
 }
 
@@ -26,7 +27,7 @@ type Manager struct {
 const UserAddedPriority = 100
 
 func New(st *state.State) *Manager {
-	return &Manager{st: st}
+	return &Manager{st: st, lan: loadLANFeed(st.Home)}
 }
 
 // GetState exposes the underlying state (needed by callers that only hold a Manager).
@@ -149,7 +150,7 @@ func (m *Manager) Refresh() error {
 			continue
 		}
 		log.Infof("Refreshing repo %s from %s", r.Name, r.URL)
-		entries, err := FetchCatalog(r.Name, r.URL, r.Priority, m.st.CacheDir)
+		entries, err := fetchCatalog(r.Name, r.URL, r.Priority, m.st.CacheDir, m.metadataFetcher(r.URL))
 		if err != nil {
 			log.Warnf("Repo %s: %v", r.Name, err)
 			failed[r.Name] = true

@@ -133,7 +133,7 @@ func runRepo(repos *repo.Manager, args []string) {
 		trust := "trusted"
 		if !repo.IsKindleForgeRepo(args[1], args[2]) && !repo.IsReaderBackdropRepo(args[1], args[2]) {
 			var sigErr error
-			trust, sigErr = repo.VerifyRepoSignature(args[2])
+			trust, sigErr = repos.VerifyRepoSignature(args[2])
 			if sigErr != nil {
 				trust = "warn-unsigned"
 			}

@@ -42,6 +42,11 @@ func FetchVersions(versionsURL string) ([]Release, error) {
 }
 
 func FetchVersionsContext(ctx context.Context, versionsURL string) ([]Release, error) {
+	return FetchVersionsWithClient(ctx, versionsURL, nil)
+}
+
+// FetchVersionsWithClient skips the shared URL cache for a caller-bound transport.
+func FetchVersionsWithClient(ctx context.Context, versionsURL string, client *http.Client) ([]Release, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -50,11 +55,14 @@ func FetchVersionsContext(ctx context.Context, versionsURL string) ([]Release, e
 		return nil, fmt.Errorf("versions URL must be an HTTP(S) URL")
 	}
 	cacheKey := u.String()
-	if data, ok := cachedVersions(cacheKey, time.Now()); ok {
-		return decodeVersions(data)
-	}
+	useCache := client == nil
+	if useCache {
+		if data, ok := cachedVersions(cacheKey, time.Now()); ok {
+			return decodeVersions(data)
+		}
 
-	client := cabundle.Client(15 * time.Second)
+		client = cabundle.Client(15 * time.Second)
+	}
 	var lastErr error
 	for attempt := 1; attempt <= releaseRequestAttempts; attempt++ {
 		data, items, retry, err := fetchVersionsOnce(ctx, client, cacheKey)
@@ -62,7 +70,7 @@ func FetchVersionsContext(ctx context.Context, versionsURL string) ([]Release, e
 			return nil, ctx.Err()
 		}
 		if err == nil {
-			if data != nil && len(data) <= versionsCacheEntryLimit {
+			if useCache && data != nil && len(data) <= versionsCacheEntryLimit {
 				cacheVersions(cacheKey, data, time.Now())
 			}
 			return items, nil

@@ -1,0 +1,138 @@
+package repo
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/xZenLabs/zen-pm/internal/cabundle"
+	"github.com/xZenLabs/zen-pm/internal/log"
+	"github.com/xZenLabs/zen-pm/internal/releases"
+)
+
+// Only the device owner can supply a pin. Neither the repository database
+// nor POST /repos nor a downloaded manifest grants access to a LAN address.
+type lanFeed struct {
+	base      *url.URL
+	transport *http.Transport
+}
+
+func loadLANFeed(home string) *lanFeed {
+	if home == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(home, "lan-repository.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var config struct {
+		URL string `json:"url"`
+		IP  string `json:"ip"`
+	}
+	if err != nil || json.Unmarshal(data, &config) != nil {
+		log.Warn("Cannot read lan-repository.json; LAN repository disabled")
+		return nil
+	}
+	base, err := ParsePublicRepoURL(config.URL)
+	ip, ipErr := netip.ParseAddr(config.IP)
+	if err != nil || base.Scheme != "https" || net.ParseIP(base.Hostname()) != nil ||
+		base.RawQuery != "" || base.ForceQuery || base.Path == "" || base.Path == "/" ||
+		!cleanFeedPath(base) || ipErr != nil || !ip.IsPrivate() || ip.Zone() != "" {
+		log.Warn("Invalid HTTPS directory or private IP in lan-repository.json; LAN repository disabled")
+		return nil
+	}
+	base.Path = strings.TrimSuffix(base.Path, "/") + "/"
+	port := base.Port()
+	if port == "" {
+		port = "443"
+	}
+	host := net.JoinHostPort(base.Hostname(), port)
+	address := net.JoinHostPort(ip.String(), port)
+	// Keep the URL hostname for TLS verification. No DNS, proxy, shared
+	// public connection pool or fallback to an unpinned address.
+	transport := cabundle.Client(repositoryFetchTimeout).Transport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	dialer := net.Dialer{Timeout: 30 * time.Second}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != host {
+			return nil, fmt.Errorf("unexpected LAN repository authority")
+		}
+		return dialer.DialContext(ctx, network, address)
+	}
+	return &lanFeed{base: base, transport: transport}
+}
+
+func cleanFeedPath(u *url.URL) bool {
+	// Reject ambiguous paths instead of relying on proxy normalization.
+	return u.EscapedPath() == u.Path && !strings.ContainsAny(u.Path, `\;`) &&
+		path.Clean(u.Path) == strings.TrimSuffix(u.Path, "/")
+}
+
+func (f *lanFeed) matches(base string) bool {
+	return f != nil && strings.TrimSuffix(base, "/")+"/" == f.base.String()
+}
+
+func (f *lanFeed) RoundTrip(req *http.Request) (*http.Response, error) {
+	u := req.URL
+	if req.Method != http.MethodGet || u.Scheme != "https" || u.Host != f.base.Host ||
+		req.Host != u.Host || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery ||
+		!cleanFeedPath(u) || !strings.HasPrefix(u.Path, f.base.Path) {
+		return nil, fmt.Errorf("request outside pinned LAN repository")
+	}
+	return f.transport.RoundTrip(req)
+}
+
+func (f *lanFeed) client(timeout time.Duration) *http.Client {
+	return &http.Client{Transport: f, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return fmt.Errorf("LAN repository redirects are disabled")
+	}}
+}
+
+func (m *Manager) metadataFetcher(base string) func(string) ([]byte, error) {
+	if m == nil || !m.lan.matches(base) {
+		return fetchBytes
+	}
+	return func(rawURL string) ([]byte, error) {
+		return fetchHTTPBytes(rawURL, m.lan.client(repositoryFetchTimeout), packageFetchAttempts)
+	}
+}
+
+// Bind downloads to the configured source, not just a URL supplied by a
+// package. A different catalog cannot opt into the pinned connection.
+func (m *Manager) entryFeed(entry *CatalogEntry) (*lanFeed, error) {
+	if m == nil || m.lan == nil || entry == nil {
+		return nil, nil
+	}
+	sources, err := m.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, source := range sources {
+		if source.Name == entry.Repo && m.lan.matches(source.URL) {
+			return m.lan, nil
+		}
+	}
+	return nil, nil
+}
+
+// FetchVersions uses the same source policy for browsing and installing.
+func (m *Manager) FetchVersions(ctx context.Context, entry *CatalogEntry) ([]releases.Release, error) {
+	f, err := m.entryFeed(entry)
+	if err != nil {
+		return nil, err
+	}
+	if f != nil {
+		return releases.FetchVersionsWithClient(ctx, entry.VersionsURL, f.client(15*time.Second))
+	}
+	return releases.FetchVersionsContext(ctx, entry.VersionsURL)
+}
