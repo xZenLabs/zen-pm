@@ -62,7 +62,7 @@ func loadLANFeedWithDial(home string, dial func(context.Context, string, string)
 	}
 	base.Path = strings.TrimSuffix(base.Path, "/") + "/"
 	port := httpsPort(base)
-	host, err := idna.Lookup.ToASCII(base.Hostname())
+	host, err := canonicalLANHost(base.Hostname())
 	if err != nil || !repohttp.PublicHost(host) || net.ParseIP(host) != nil {
 		log.Warn("Invalid LAN repository hostname")
 		return nil
@@ -82,8 +82,15 @@ func loadLANFeedWithDial(home string, dial func(context.Context, string, string)
 	return &lanFeed{base: base, hostname: host, transport: transport}
 }
 
+// Ignore the optional DNS root dot for comparisons only. The request URL
+// still supplies the hostname for TLS verification.
+func canonicalLANHost(name string) (string, error) {
+	ascii, err := idna.Lookup.ToASCII(name)
+	return strings.TrimSuffix(ascii, "."), err
+}
+
 func sameLANHost(name, ascii string) bool {
-	canonical, err := idna.Lookup.ToASCII(name)
+	canonical, err := canonicalLANHost(name)
 	return err == nil && canonical == ascii
 }
 

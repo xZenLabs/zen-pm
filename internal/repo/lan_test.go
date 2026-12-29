@@ -149,7 +149,19 @@ func TestLANFeedRejectsCachedEntryAfterNameReuse(t *testing.T) {
 }
 
 func TestLANFeedRefreshAndDownload(t *testing.T) {
-	const base = "https://example.com/feed/"
+	t.Run("original", func(t *testing.T) {
+		testLANFeedRefreshAndDownload(t, "example.com", "example.com")
+	})
+	t.Run("absolute pin", func(t *testing.T) {
+		testLANFeedRefreshAndDownload(t, "example.com.", "example.com")
+	})
+	t.Run("absolute source", func(t *testing.T) {
+		testLANFeedRefreshAndDownload(t, "example.com", "example.com.")
+	})
+}
+
+func testLANFeedRefreshAndDownload(t *testing.T, pinHost, sourceHost string) {
+	base := "https://" + sourceHost + "/feed/"
 	t.Setenv("ZENPM_HOME", t.TempDir())
 	st, err := state.Init("host")
 	if err != nil {
@@ -161,7 +173,8 @@ func TestLANFeedRefreshAndDownload(t *testing.T) {
 	if New(st).lan != nil {
 		t.Fatal("stored source alone must not grant LAN access")
 	}
-	if err := os.WriteFile(filepath.Join(st.Home, "lan-repository.json"), []byte(`{"url":"https://example.com:443/feed","ip":"192.168.1.5"}`), 0600); err != nil {
+	data := fmt.Sprintf(`{"url":"https://%s:443/feed","ip":"192.168.1.5"}`, pinHost)
+	if err := os.WriteFile(filepath.Join(st.Home, "lan-repository.json"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m := New(st)
@@ -175,7 +188,7 @@ func TestLANFeedRefreshAndDownload(t *testing.T) {
 		t.Fatal("pin leaked to unrelated catalog")
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
+		if strings.TrimSuffix(r.Host, ".") != "example.com" || r.TLS.ServerName != "example.com" {
 			t.Error("TLS or Host did not use the configured name")
 		}
 		switch r.URL.Path {

@@ -622,6 +622,9 @@ func TestSQLiteStoreMigratesCatalogListTables(t *testing.T) {
 	if len(catalog) != 1 || len(catalog[0].Platforms) != 2 || catalog[0].Platforms[1] != "koreader" || catalog[0].Deps[0] != "dep" || catalog[0].Tags[0] != "tag" || len(catalog[0].Images) != 0 {
 		t.Fatalf("catalog = %#v", catalog)
 	}
+	if catalog[0].LANSource != "" {
+		t.Fatal("migration granted LAN provenance to a legacy catalog entry")
+	}
 	db, err = sql.Open("sqlite", filepath.Join(stateDir, "zenpm.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
