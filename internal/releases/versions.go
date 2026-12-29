@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xZenLabs/zen-pm/internal/cabundle"
 	"github.com/xZenLabs/zen-pm/internal/httpdiag"
+	"github.com/xZenLabs/zen-pm/internal/repohttp"
 )
 
 const (
@@ -61,7 +61,10 @@ func FetchVersionsWithClient(ctx context.Context, versionsURL string, client *ht
 			return decodeVersions(data)
 		}
 
-		client = cabundle.Client(15 * time.Second)
+		client, err = repohttp.Client(cacheKey, 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var lastErr error
 	for attempt := 1; attempt <= releaseRequestAttempts; attempt++ {

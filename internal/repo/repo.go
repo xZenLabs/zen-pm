@@ -158,6 +158,11 @@ func (m *Manager) Refresh() error {
 			continue
 		}
 		log.Infof("Repo %s: %d packages", r.Name, len(entries))
+		if m.lan.matches(r.URL) && !IsReaderBackdropRepo(r.Name, r.URL) {
+			for _, entry := range entries {
+				entry.LANSource = lanSource(r)
+			}
+		}
 		refreshed++
 		all = append(all, entries...)
 	}
@@ -422,7 +427,7 @@ func toStateCatalog(entries []*CatalogEntry) []state.CatalogEntry {
 			continue
 		}
 		out = append(out, state.CatalogEntry{
-			Repo: e.Repo, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
+			Repo: e.Repo, LANSource: e.LANSource, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
 			Platforms: e.Platforms, IncompatiblePlatforms: e.IncompatiblePlatforms, Deps: e.Deps, Conflicts: e.Conflicts, InstallURL: e.InstallURL, UninstallURL: e.UninstallURL,
 			Size: e.Size, Description: e.Description, Author: e.Author, Tags: e.Tags,
 			IconURL: e.IconURL, RepoIconURL: e.RepoIconURL, Images: e.Images,
@@ -439,7 +444,7 @@ func fromStateCatalog(entries []state.CatalogEntry) []*CatalogEntry {
 	out := make([]*CatalogEntry, 0, len(entries))
 	for _, e := range entries {
 		entry := &CatalogEntry{
-			Repo: e.Repo, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
+			Repo: e.Repo, LANSource: e.LANSource, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
 			Platforms: e.Platforms, IncompatiblePlatforms: e.IncompatiblePlatforms, Deps: e.Deps, Conflicts: e.Conflicts, InstallURL: e.InstallURL, UninstallURL: e.UninstallURL,
 			Size: e.Size, Description: e.Description, Author: e.Author, Tags: e.Tags,
 			IconURL: e.IconURL, RepoIconURL: e.RepoIconURL, Images: e.Images,

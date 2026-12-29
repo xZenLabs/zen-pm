@@ -116,6 +116,9 @@ the source. Use a stable address and a TLS certificate the device trusts
 for that hostname. To revoke the pin, delete the file and restart the
 backend. An absent or invalid file grants no LAN access.
 
+- Refresh after enabling the pin or changing the source URL or trust setting.
+  Cached packages from an earlier source cannot inherit the pin by name.
+  Unpinned versions indexes follow the public repository address checks.
 - The pin grants access to that HTTPS directory, not the rest of the site.
   Use a dedicated static directory, a DNS hostname accepted by Add Source,
   and one private IPv4 or IPv6 address (not a subnet, loopback or link-local).

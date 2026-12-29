@@ -1,6 +1,7 @@
 package state
 
 type CatalogEntry struct {
+	LANSource             string `json:"-"` // Set only by a successful pinned refresh.
 	Repo                  string
 	Priority              int
 	ID                    string

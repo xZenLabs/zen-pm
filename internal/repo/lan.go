@@ -18,12 +18,16 @@ import (
 	"github.com/xZenLabs/zen-pm/internal/cabundle"
 	"github.com/xZenLabs/zen-pm/internal/log"
 	"github.com/xZenLabs/zen-pm/internal/releases"
+	"github.com/xZenLabs/zen-pm/internal/repohttp"
+	"github.com/xZenLabs/zen-pm/internal/state"
+	"golang.org/x/net/idna"
 )
 
 // Only the device owner can supply a pin. Neither the repository database
 // nor POST /repos nor a downloaded manifest grants access to a LAN address.
 type lanFeed struct {
 	base      *url.URL
+	hostname  string
 	transport *http.Transport
 }
 
@@ -56,7 +60,11 @@ func loadLANFeed(home string) *lanFeed {
 	if port == "" {
 		port = "443"
 	}
-	host := net.JoinHostPort(base.Hostname(), port)
+	host, err := idna.Lookup.ToASCII(base.Hostname())
+	if err != nil || !repohttp.PublicHost(host) || net.ParseIP(host) != nil {
+		log.Warn("Invalid LAN repository hostname")
+		return nil
+	}
 	address := net.JoinHostPort(ip.String(), port)
 	// Keep the URL hostname for TLS verification. No DNS, proxy, shared
 	// public connection pool or fallback to an unpinned address.
@@ -64,12 +72,18 @@ func loadLANFeed(home string) *lanFeed {
 	transport.Proxy = nil
 	dialer := net.Dialer{Timeout: 30 * time.Second}
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr != host {
+		name, dialPort, err := net.SplitHostPort(addr)
+		if err != nil || dialPort != port || !sameLANHost(name, host) {
 			return nil, fmt.Errorf("unexpected LAN repository authority")
 		}
 		return dialer.DialContext(ctx, network, address)
 	}
-	return &lanFeed{base: base, transport: transport}
+	return &lanFeed{base: base, hostname: host, transport: transport}
+}
+
+func sameLANHost(name, ascii string) bool {
+	canonical, err := idna.Lookup.ToASCII(name)
+	return err == nil && canonical == ascii
 }
 
 func cleanFeedPath(u *url.URL) bool {
@@ -79,12 +93,20 @@ func cleanFeedPath(u *url.URL) bool {
 }
 
 func (f *lanFeed) matches(base string) bool {
-	return f != nil && strings.TrimSuffix(base, "/")+"/" == f.base.String()
+	if f == nil {
+		return false
+	}
+	u, err := ParsePublicRepoURL(base)
+	return err == nil && u.Scheme == "https" && f.sameAuthority(u) && u.RawQuery == "" && !u.ForceQuery && cleanFeedPath(u) && strings.TrimSuffix(u.Path, "/")+"/" == f.base.Path
+}
+
+func (f *lanFeed) sameAuthority(u *url.URL) bool {
+	return u.Port() == f.base.Port() && sameLANHost(u.Hostname(), f.hostname)
 }
 
 func (f *lanFeed) RoundTrip(req *http.Request) (*http.Response, error) {
 	u := req.URL
-	if req.Method != http.MethodGet || u.Scheme != "https" || u.Host != f.base.Host ||
+	if req.Method != http.MethodGet || u.Scheme != "https" || !f.sameAuthority(u) ||
 		req.Host != u.Host || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery ||
 		!cleanFeedPath(u) || !strings.HasPrefix(u.Path, f.base.Path) {
 		return nil, fmt.Errorf("request outside pinned LAN repository")
@@ -107,9 +129,15 @@ func (m *Manager) metadataFetcher(base string) func(string) ([]byte, error) {
 	}
 }
 
+// Persist the registration that supplied the cached entry, never a value from the manifest.
+func lanSource(source state.RepoEntry) string { return source.URL + "\n" + source.Trust }
+
 // Bind downloads to the configured source, not just a URL supplied by a
 // package. A different catalog cannot opt into the pinned connection.
 func (m *Manager) entryFeed(entry *CatalogEntry) (*lanFeed, error) {
+	if entry != nil && entry.LANSource != "" && (m == nil || m.lan == nil) {
+		return nil, fmt.Errorf("LAN repository pin no longer configured")
+	}
 	if m == nil || m.lan == nil || entry == nil {
 		return nil, nil
 	}
@@ -119,8 +147,14 @@ func (m *Manager) entryFeed(entry *CatalogEntry) (*lanFeed, error) {
 	}
 	for _, source := range sources {
 		if source.Name == entry.Repo && m.lan.matches(source.URL) {
+			if entry.LANSource != lanSource(source) {
+				return nil, fmt.Errorf("LAN repository source changed; refresh the catalog")
+			}
 			return m.lan, nil
 		}
+	}
+	if entry.LANSource != "" {
+		return nil, fmt.Errorf("LAN repository no longer registered; refresh the catalog")
 	}
 	return nil, nil
 }

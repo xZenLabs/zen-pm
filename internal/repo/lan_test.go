@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -39,6 +40,75 @@ func TestLANFeedRequiresLocalOptIn(t *testing.T) {
 		if loadLANFeed(home) != nil {
 			t.Errorf("accepted %q", data)
 		}
+	}
+}
+
+func TestLANFeedCanonicalHost(t *testing.T) {
+	home := t.TempDir()
+	data := `{"url":"https://bücher.example:8443/feed/","ip":"192.168.1.5"}`
+	if err := os.WriteFile(filepath.Join(home, "lan-repository.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := loadLANFeed(home)
+	if !f.matches("https://xn--bcher-kva.example:8443/feed/") || !f.matches("https://bücher.example:8443/feed/") {
+		t.Fatal("equivalent IDNA names should select the pin")
+	}
+	if f.matches("https://xn--bcher-kva.example/feed/") || f.matches("https://other.example:8443/feed/") {
+		t.Fatal("different authority matched")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // Exercise the real authority check without opening a socket.
+	for _, addr := range []string{"xn--bcher-kva.example:8443", "bücher.example:8443"} {
+		if _, err := f.transport.DialContext(ctx, "tcp", addr); !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s: %v", addr, err)
+		}
+	}
+}
+
+func TestRegistryFallbackUsesCatalogFetcher(t *testing.T) {
+	const base = "https://example.com/feed/"
+	var requests []string
+	_, err := fetchCatalog("home", base, 100, t.TempDir(), func(raw string) ([]byte, error) {
+		requests = append(requests, raw)
+		if raw == base+"manifest.json" {
+			return nil, fmt.Errorf("HTTP 404")
+		}
+		return []byte(`[]`), nil
+	})
+	if err != nil || len(requests) != 2 || requests[1] != base+"registry.json" {
+		t.Fatalf("fallback requests %v: %v", requests, err)
+	}
+}
+
+func TestLANFeedRejectsCachedEntryAfterNameReuse(t *testing.T) {
+	t.Setenv("ZENPM_HOME", t.TempDir())
+	st, err := state.Init("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := `{"url":"https://example.com/feed/","ip":"192.168.1.5"}`
+	if err := os.WriteFile(filepath.Join(st.Home, "lan-repository.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st)
+	if err := m.Add("home", "https://old.example/feed/", 100, "warn-unsigned"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteCatalog([]state.CatalogEntry{{ID: "demo", Repo: "home", VersionsURL: "https://example.com/feed/versions.json"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Remove("home"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Add("home", "https://example.com/feed/", 100, "signed"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := m.ReadCatalog()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("cached entries: %v, %v", entries, err)
+	}
+	if feed, err := m.entryFeed(entries[0]); feed != nil || err == nil {
+		t.Fatal("a cached entry inherited the replacement source's pin")
 	}
 }
 

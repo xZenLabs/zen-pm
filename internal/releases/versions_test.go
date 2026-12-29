@@ -22,6 +22,13 @@ func resetVersionsCacheForTest(t *testing.T) {
 	t.Cleanup(clear)
 }
 
+func TestFetchVersionsRejectsPrivateAddress(t *testing.T) {
+	_, err := FetchVersions("https://192.168.1.5/feed/versions.json")
+	if err == nil || !strings.Contains(err.Error(), "public HTTP(S) address") {
+		t.Fatalf("expected repository address policy, got %v", err)
+	}
+}
+
 func TestFetchVersionsParsesRepositoryFormat(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{
