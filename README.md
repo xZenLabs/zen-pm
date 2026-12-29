@@ -66,15 +66,7 @@ updates** in ZenPM only if you want in-app beta updates.
 
 ### Kindle standalone
 
-This option requires a Kindle jailbreak that provides root access. It also
-needs a script launcher such as KUAL. Do not install the standalone package on
-any setup without root access.
-
-> [!WARNING]
-> As with KindleForge, using ZenPM Kindle Standalone on WinterBreak, SpringBreak, Sanctuary, or
-> similar devices—anything with a `JAILBREAK` booklet—is strongly discouraged
-> to prevent future conflicts and other issues with KPM. This will be resolved
-> in a future update.
+>Note: There is really no reason to use the kindle standalone version. You should just install KOReader/ZenOS and use it from there.
 
 Most of the Kindle standalone frontend is based on work from the
 [KindleForge project](https://github.com/KindleTweaks/KindleForge).
