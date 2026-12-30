@@ -131,5 +131,6 @@ return {
     ["1.8.1"] = {
         "Fix: installs and updates failing on Android because the ZenPM companion crashed",
         "Remove leftover temporary folders that failed installs left in the plugins folder",
+        "Fix: queuing a disabled plugin for uninstall loaded it, e.g. Aire",
     },
 }
