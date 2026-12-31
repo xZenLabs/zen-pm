@@ -133,4 +133,7 @@ return {
         "Remove leftover temporary folders that failed installs left in the plugins folder",
         "Fix: queuing a disabled plugin for uninstall loaded it, e.g. Aire",
     },
+    ["1.8.2"] = {
+        "Performance improvements"
+    },
 }
