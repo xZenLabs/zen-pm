@@ -3043,6 +3043,52 @@ assert(type(legacy_entry.settings_deleter) == "function")
 legacy_entry.settings_deleter()
 assert(legacy_cleanup_calls == 1)
 
+-- Queuing an uninstall must never execute the plugin's main.lua. A disabled
+-- plugin that hooks KOReader at file scope would come alive in this session.
+do (function()
+    local dir = os.tmpname()
+    os.remove(dir)
+    dir = dir .. ".koplugin"
+    assert(os.execute("mkdir " .. require("zenpm_util").sh_quote(dir)) == 0)
+    local main = assert(io.open(dir .. "/main.lua", "w"))
+    main:write("_G.__zenpm_test_plugin_main_ran = true\n"
+        .. "return { deletePluginSettings = function() end }\n")
+    main:close()
+    local name = dir:match("([^/]+)%.koplugin$")
+    local pkg = {
+        id = name, name = name, installed = true,
+        platforms = { "koreader" }, plugin_module = name,
+    }
+    local previous_discover = pluginloader._discover
+    pluginloader._discover = function()
+        return { { name = name, path = dir, disabled = true } }
+    end
+
+    local disabled_entry = App.queue_entry_for({ state = {} }, pkg, "uninstall")
+    assert(not rawget(_G, "__zenpm_test_plugin_main_ran"),
+        "queuing an uninstall executed the plugin's main.lua")
+    assert(disabled_entry.settings_deleter == nil)
+
+    -- Enabled but not instantiated in this UI (reader-only plugin while in the
+    -- file manager): KOReader already holds the module, so its cleanup is
+    -- offered without loading anything again.
+    local module_cleanup_calls = 0
+    pluginloader.enabled_plugins = { {
+        name = name, path = dir,
+        deletePluginSettings = function() module_cleanup_calls = module_cleanup_calls + 1 end,
+    } }
+    local module_entry = App.queue_entry_for({ state = {} }, pkg, "uninstall")
+    assert(type(module_entry.settings_deleter) == "function")
+    module_entry.settings_deleter()
+    assert(module_cleanup_calls == 1)
+    assert(not rawget(_G, "__zenpm_test_plugin_main_ran"))
+
+    pluginloader.enabled_plugins = nil
+    pluginloader._discover = previous_discover
+    os.remove(dir .. "/main.lua")
+    os.remove(dir)
+end)() end
+
 local zenos_save_calls = 0
 local zenos = {
     path = "/tmp/zenos.koplugin",

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xZenLabs/zen-pm/internal/releases"
 	"github.com/xZenLabs/zen-pm/internal/repo"
@@ -54,7 +55,21 @@ func validKOReaderPatchFileName(name string) bool {
 	return strings.TrimSuffix(name, ".lua") != ""
 }
 
-var chmodInstallStage = (*os.Root).Chmod
+var chmodInstallStage = chmodOpenedDir
+
+// chmodOpenedDir changes the mode through an open descriptor (fchmod) rather
+// than os.Root.Chmod. Since Go 1.26.12, Root.Chmod issues fchmodat2 (Linux
+// 6.6), and Android's app seccomp policy kills the process with SIGSYS on that
+// syscall instead of returning ENOSYS, so Go's fallback never runs. Opening
+// through the Root keeps the lookup confined to it.
+func chmodOpenedDir(root *os.Root, name string, mode os.FileMode) error {
+	dir, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Chmod(mode)
+}
 
 func genericKOReaderInstaller(entry *repo.CatalogEntry) string {
 	if !packageHasPlatform(entry, "koreader") {
@@ -950,22 +965,33 @@ func extractZip(asset *os.File, destination string) error {
 	}
 	defer root.Close()
 	for _, file := range reader.File {
-		entryName := strings.TrimPrefix(file.Name, "./")
-		if file.FileInfo().IsDir() {
+		// Checked before the name decides the entry is a directory, so a
+		// symlink named with a trailing separator is still rejected.
+		if file.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("ZIP contains unsupported symlink %q", file.Name)
+		}
+		entryName := file.Name
+		// Archives made by Windows tools (e.g. PowerShell's Compress-Archive)
+		// use backslash separators and mark directories only by a trailing
+		// backslash. Elsewhere a backslash is a filename character. Normalize
+		// before validating so "..\" is still rejected.
+		if zipEntryFromWindows(file) {
+			entryName = strings.ReplaceAll(entryName, `\`, "/")
+		}
+		entryName = strings.TrimPrefix(entryName, "./")
+		isDir := file.FileInfo().IsDir() || strings.HasSuffix(entryName, "/")
+		if isDir {
 			entryName = strings.TrimSuffix(entryName, "/")
 		}
 		name, err := filepath.Localize(entryName)
 		if err != nil {
 			return fmt.Errorf("ZIP contains unsafe path %q: %w", file.Name, err)
 		}
-		if file.FileInfo().IsDir() {
+		if isDir {
 			if err := root.MkdirAll(name, 0755); err != nil {
 				return err
 			}
 			continue
-		}
-		if file.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("ZIP contains unsupported symlink %q", file.Name)
 		}
 		if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			return err
@@ -994,27 +1020,131 @@ func extractZip(asset *os.File, destination string) error {
 	return nil
 }
 
+// zipEntryFromWindows reports whether the entry's "version made by" host is a
+// Windows filesystem, where a backslash in its name is a path separator.
+// .NET's ZipArchive, behind PowerShell's Compress-Archive, writes host 0 on
+// Windows and 3 (Unix) elsewhere. Info-ZIP writes 11 for NTFS.
+func zipEntryFromWindows(file *zip.File) bool {
+	switch file.CreatorVersion >> 8 {
+	case 0, 10, 11, 14: // MS-DOS/FAT, NTFS (PKWARE), NTFS (Info-ZIP), VFAT
+		return true
+	}
+	return false
+}
+
+const (
+	installStagePrefix = ".zenpm-install-"
+	// installStageMarker is a file replaceTree keeps inside every stage. The
+	// sweep removes only directories that hold it, so a package directory
+	// that happens to have a stage-shaped name is kept.
+	installStageMarker = ".zenpm-install-stage"
+	// installStagePayload is the stage subdirectory that holds the package
+	// files and is published, so no package entry, not even one named like
+	// the marker, shares a directory with the marker.
+	installStagePayload = "payload"
+	// rand.Text returns 26 characters of the standard base32 alphabet.
+	installStageSuffixLen = 26
+	// A stage must also be unlocked before it is removed; the age covers the
+	// moment between creating a stage and locking it.
+	staleInstallStageAge = 10 * time.Minute
+)
+
+// removeStaleInstallStages deletes stage directories left by an install that
+// was killed before its deferred cleanup ran, as ZenPM 1.8.0 was on Android.
+// Only directories holding the stage marker are removed, and a stage whose
+// lock a live install holds is kept, however old. Backups are kept: a crash
+// between the two renames leaves the previous version only there.
+func removeStaleInstallStages(root *os.Root) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !isInstallStageName(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) <= staleInstallStageAge {
+			continue
+		}
+		if isMarkedInstallStage(root, name) && !installStageOwned(root, name) {
+			_ = root.RemoveAll(name)
+		}
+	}
+}
+
+// isMarkedInstallStage reports whether the directory holds the regular marker
+// file replaceTree writes into every stage.
+func isMarkedInstallStage(root *os.Root, name string) bool {
+	info, err := root.Lstat(filepath.Join(name, installStageMarker))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// isInstallStageName reports whether name has the exact shape replaceTree
+// gives a stage: the prefix and a rand.Text suffix. Anything else, including
+// a package directory an older version installed under the prefix, is kept.
+func isInstallStageName(name string) bool {
+	suffix, ok := strings.CutPrefix(name, installStagePrefix)
+	if !ok || len(suffix) != installStageSuffixLen {
+		return false
+	}
+	for _, c := range suffix {
+		if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
+			return false
+		}
+	}
+	return true
+}
+
+// isReservedInstallName reports whether name has the shape of a stage or of a
+// stage backup. Other names under the prefix, such as a font directory an
+// older version installed as .zenpm-install-MyFont, can still be replaced.
+func isReservedInstallName(name string) bool {
+	return isInstallStageName(name) || isInstallStageName(strings.TrimSuffix(name, ".backup"))
+}
+
 // Keep the parent separate from the package-provided name. All changes,
 // including rollback, are relative to the same open directory.
 func replaceTree(source, directory, name string) error {
 	if !validKOReaderResourceID(name) {
 		return fmt.Errorf("invalid install directory name %q", name)
 	}
+	// Stage-shaped names are reserved, so stale-stage cleanup cannot reach an
+	// installed package.
+	if isReservedInstallName(name) {
+		return fmt.Errorf("install directory name %q is reserved for install stages", name)
+	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	stage := ".zenpm-install-" + rand.Text()
+	removeStaleInstallStages(root)
+	stage := installStagePrefix + rand.Text()
 	if err := root.Mkdir(stage, 0700); err != nil {
 		return err
 	}
 	defer root.RemoveAll(stage)
-	// PocketBook's storage mount does not support changing Unix mode bits.
-	if err := chmodInstallStage(root, stage, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
+	// Runs before the RemoveAll above.
+	defer claimInstallStage(root, stage)()
+	if err := root.WriteFile(filepath.Join(stage, installStageMarker), nil, 0644); err != nil {
 		return err
 	}
-	if err := copyTree(source, root, stage); err != nil {
+	payload := filepath.Join(stage, installStagePayload)
+	if err := root.Mkdir(payload, 0755); err != nil {
+		return err
+	}
+	// PocketBook's storage mount does not support changing Unix mode bits.
+	if err := chmodInstallStage(root, payload, 0755); err != nil && !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	if err := copyTree(source, root, payload); err != nil {
 		return err
 	}
 
@@ -1027,7 +1157,7 @@ func replaceTree(source, directory, name string) error {
 	} else {
 		hadDestination = true
 	}
-	if err := root.Rename(stage, name); err != nil {
+	if err := root.Rename(payload, name); err != nil {
 		if hadDestination {
 			if restoreErr := root.Rename(backup, name); restoreErr != nil {
 				return fmt.Errorf("replace tree: %v; restore previous tree: %w", err, restoreErr)

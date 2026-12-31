@@ -4,15 +4,18 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -580,6 +583,209 @@ func TestReplaceTreeContinuesWhenStageChmodIsNotPermitted(t *testing.T) {
 	}
 }
 
+// The default stage chmod must go through an open descriptor: Root.Chmod
+// issues fchmodat2, which Android's seccomp policy answers with SIGSYS.
+func TestChmodOpenedDirSetsStageMode(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("stage", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if reflect.ValueOf(chmodInstallStage).Pointer() != reflect.ValueOf(chmodOpenedDir).Pointer() {
+		t.Fatal("chmodInstallStage does not default to chmodOpenedDir")
+	}
+	if err := chmodOpenedDir(root, "stage", 0755); err != nil {
+		t.Fatal(err)
+	}
+	info, err := root.Stat("stage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0755 {
+		t.Fatalf("stage mode = %o, want 755", got)
+	}
+}
+
+func TestReplaceTreeRemovesStaleStagesButKeepsBackups(t *testing.T) {
+	root := t.TempDir()
+	update := filepath.Join(root, "update")
+	plugins := filepath.Join(root, "plugins")
+	if err := os.MkdirAll(update, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(update, "main.lua"), []byte("return {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	staleStage := installStagePrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	freshStage := installStagePrefix + "234567ABCDEFGHIJKLMNOPQRST"
+	// Package directories an older version could install under the prefix,
+	// one of them stage-shaped but without the stage marker.
+	installed := installStagePrefix + "MyFont"
+	stageShaped := installStagePrefix + "QRSTUVWXYZ234567ABCDEFGHIJ"
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{staleStage, freshStage, staleStage + ".backup", installed, stageShaped} {
+		if err := os.MkdirAll(filepath.Join(plugins, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if name == staleStage || name == freshStage {
+			if err := os.WriteFile(filepath.Join(plugins, name, installStageMarker), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if name != freshStage {
+			if err := os.Chtimes(filepath.Join(plugins, name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if err := replaceTree(update, plugins, "reader.koplugin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(plugins, "reader.koplugin", installStageMarker)); !os.IsNotExist(err) {
+		t.Fatalf("published package kept the stage marker: %v", err)
+	}
+	// A failing install must not remove the package directory either.
+	for _, name := range []string{
+		installStagePrefix + "ZYXWVUTSRQPONMLKJIHGFEDCBA",
+		installStagePrefix + "ZYXWVUTSRQPONMLKJIHGFEDCBA.backup",
+	} {
+		if err := replaceTree(update, plugins, name); err == nil {
+			t.Fatalf("replaceTree accepted the stage-shaped destination %q", name)
+		}
+	}
+	for name, want := range map[string]bool{
+		staleStage:             false,
+		freshStage:             true,
+		staleStage + ".backup": true,
+		installed:              true,
+		stageShaped:            true,
+		"reader.koplugin":      true,
+	} {
+		if _, err := os.Stat(filepath.Join(plugins, name)); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", name, err == nil, want)
+		}
+	}
+}
+
+// A package an older version installed under the stage prefix stays updatable.
+func TestReplaceTreeUpdatesLegacyPrefixedDirectory(t *testing.T) {
+	root := t.TempDir()
+	update := filepath.Join(root, "update")
+	fonts := filepath.Join(root, "fonts")
+	legacy := installStagePrefix + "MyFont"
+	for _, dir := range []string{update, filepath.Join(fonts, legacy)} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(update, "new.ttf"), []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fonts, legacy, "old.ttf"), []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTree(update, fonts, legacy); err != nil {
+		t.Fatalf("replaceTree refused legacy directory %q: %v", legacy, err)
+	}
+	if _, err := os.Stat(filepath.Join(fonts, legacy, "new.ttf")); err != nil {
+		t.Fatalf("updated font missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fonts, legacy, "old.ttf")); !os.IsNotExist(err) {
+		t.Fatalf("old font still present: %v", err)
+	}
+}
+
+// A package entry named like the stage marker is installed as shipped.
+func TestReplaceTreeKeepsPackageEntryNamedLikeStageMarker(t *testing.T) {
+	for _, asDir := range []bool{false, true} {
+		root := t.TempDir()
+		update := filepath.Join(root, "update")
+		plugins := filepath.Join(root, "plugins")
+		for _, dir := range []string{update, plugins} {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		entry := filepath.Join(update, installStageMarker)
+		if asDir {
+			if err := os.MkdirAll(entry, 0755); err != nil {
+				t.Fatal(err)
+			}
+			entry = filepath.Join(entry, "data.lua")
+		}
+		if err := os.WriteFile(entry, []byte("package"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceTree(update, plugins, "reader.koplugin"); err != nil {
+			t.Fatalf("asDir=%v: %v", asDir, err)
+		}
+		installed := filepath.Join(plugins, "reader.koplugin", installStageMarker)
+		if asDir {
+			installed = filepath.Join(installed, "data.lua")
+		}
+		if data, err := os.ReadFile(installed); err != nil || string(data) != "package" {
+			t.Fatalf("asDir=%v: package entry = %q, %v", asDir, data, err)
+		}
+	}
+}
+
+// An old stage is not abandoned while an install holds its lock.
+func TestRemoveStaleInstallStagesKeepsLockedStage(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	owned := installStagePrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	abandoned := installStagePrefix + "234567ABCDEFGHIJKLMNOPQRST"
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{owned, abandoned} {
+		if err := root.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.WriteFile(filepath.Join(name, installStageMarker), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := claimInstallStage(root, owned)
+	defer release()
+	if !installStageOwned(root, owned) {
+		t.Skip("filesystem does not support flock")
+	}
+
+	removeStaleInstallStages(root)
+	if _, err := root.Stat(owned); err != nil {
+		t.Errorf("locked stage removed: %v", err)
+	}
+	if _, err := root.Stat(abandoned); !os.IsNotExist(err) {
+		t.Errorf("abandoned stage kept: %v", err)
+	}
+}
+
+func TestIsInstallStageNameMatchesGeneratedNames(t *testing.T) {
+	if name := installStagePrefix + rand.Text(); !isInstallStageName(name) {
+		t.Fatalf("generated stage %q not recognized", name)
+	}
+	for _, name := range []string{
+		installStagePrefix + "MyFont",
+		installStagePrefix + "abcdefghijklmnopqrstuvwxyz",
+		installStagePrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ.backup",
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+	} {
+		if isInstallStageName(name) {
+			t.Errorf("isInstallStageName(%q) = true", name)
+		}
+	}
+}
+
 func TestInstallGenericPluginReplacesConflictingPluginRecord(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "ZenPM")
 	t.Setenv("ZENPM_HOME", home)
@@ -1137,6 +1343,64 @@ func TestKOReaderZIPRejectsUnsafeNamesAndAllowsDirectories(t *testing.T) {
 	}
 }
 
+// Windows tools such as PowerShell's Compress-Archive write backslash
+// separators, and mark directories with a trailing backslash only.
+func TestKOReaderZIPAcceptsWindowsSeparators(t *testing.T) {
+	root := t.TempDir()
+	archive := zipContents(t, map[string]string{
+		`plugin.koplugin\icons\`:          "",
+		`plugin.koplugin\main.lua`:        "main",
+		`plugin.koplugin\icons\set\a.svg`: "<svg/>",
+	})
+	if err := extractZip(assetFile(t, archive), root); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"plugin.koplugin/main.lua":        "main",
+		"plugin.koplugin/icons/set/a.svg": "<svg/>",
+	} {
+		if data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name))); err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v; want %q", name, data, err, want)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 || entries[0].Name() != "plugin.koplugin" {
+		t.Fatalf("archive root entries = %v, %v; want only plugin.koplugin", entries, err)
+	}
+	if err := extractZip(assetFile(t, zipContents(t, map[string]string{`..\outside`: "bad"})), t.TempDir()); err == nil {
+		t.Error(`ZIP entry "..\outside" was accepted`)
+	}
+}
+
+// On a Unix host a backslash is part of the filename, so names that differ
+// only by "\" and "/" stay distinct.
+func TestKOReaderZIPKeepsBackslashesFromUnixArchives(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a backslash is a separator on Windows")
+	}
+	root := t.TempDir()
+	archive := unixZipContents(t, map[string]fs.FileMode{
+		`pkg/a\b`: 0644,
+		"pkg/a/b": 0644,
+	})
+	if err := extractZip(assetFile(t, archive), root); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{`pkg/a\b`, "pkg/a/b"} {
+		if data, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(data) != name {
+			t.Errorf("%s = %q, %v", name, data, err)
+		}
+	}
+}
+
+func TestKOReaderZIPRejectsSymlinksNamedLikeDirectories(t *testing.T) {
+	for _, name := range []string{"link", "link/", `link\`} {
+		archive := unixZipContents(t, map[string]fs.FileMode{name: fs.ModeSymlink | 0777})
+		if err := extractZip(assetFile(t, archive), t.TempDir()); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Errorf("symlink entry %q: err = %v, want symlink rejection", name, err)
+		}
+	}
+}
+
 func TestNativeKOReaderInstallerClassifiesPackagesWithoutScripts(t *testing.T) {
 	manager := &Manager{plat: "host"}
 	patch := &repo.CatalogEntry{
@@ -1185,6 +1449,32 @@ func zipContents(t *testing.T, files map[string]string) []byte {
 			t.Fatal(err)
 		}
 		if _, err := io.WriteString(entry, contents); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// unixZipContents writes entries with a Unix "version made by" host and the
+// given modes; each entry other than a "/"-suffixed one contains its name.
+func unixZipContents(t *testing.T, files map[string]fs.FileMode) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	archive := zip.NewWriter(&out)
+	for name, mode := range files {
+		header := &zip.FileHeader{Name: name}
+		header.SetMode(mode)
+		entry, err := archive.CreateHeader(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(name, "/") {
+			continue // the writer refuses contents for directory-shaped names
+		}
+		if _, err := io.WriteString(entry, name); err != nil {
 			t.Fatal(err)
 		}
 	}

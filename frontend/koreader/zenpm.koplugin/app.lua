@@ -437,11 +437,11 @@ end
 -- basename. This avoids guessing PluginLoader's internal key: we compare against
 -- the directory KOReader really loaded the plugin from (instance.path). The
 -- canonical module is preferred, then legacy aliases and the package id/name.
-local function koreader_plugin_instance(pkg)
+local function koreader_plugin_instance(pkg, loader_field)
     if type(pkg) ~= "table" then return nil end
     local ok, PluginLoader = pcall(require, "pluginloader")
     if not ok or type(PluginLoader) ~= "table" then return nil end
-    local loaded = PluginLoader.loaded_plugins
+    local loaded = PluginLoader[loader_field or "loaded_plugins"]
     if type(loaded) ~= "table" then return nil end
 
     local by_dir = {}
@@ -651,21 +651,11 @@ local function find_koplugin_dir(pkg)
     return nil
 end
 
--- Load a plugin's main.lua without requiring it to be active in this KOReader
--- session. KOReader temporarily prepends the plugin root to package.path when
--- loading plugins; do the same so plugins with require("lib/...") still load.
-local function load_plugin_from_disk(dir_path)
-    if type(dir_path) ~= "string" or dir_path == "" then return nil end
-    local mainfile = dir_path .. "/main.lua"
-    local package_path = package.path
-    local package_cpath = package.cpath
-    package.path = string.format("%s/?.lua;%s", dir_path, package_path)
-    package.cpath = string.format("%s/lib/?.so;%s", dir_path, package_cpath)
-    local ok, mod = pcall(dofile, mainfile)
-    package.path = package_path
-    package.cpath = package_cpath
-    if not ok or type(mod) ~= "table" then return nil end
-    return mod
+-- The module KOReader already loaded for an enabled plugin, whether or not the
+-- current UI instantiated it: a reader-only plugin has no instance while the
+-- file manager is open, but its module is in PluginLoader.enabled_plugins.
+local function koreader_plugin_module(pkg)
+    return koreader_plugin_instance(pkg, "enabled_plugins")
 end
 
 -- Delete settings only through the plugin's explicit cleanup method. This
@@ -691,17 +681,21 @@ local function delete_plugin_settings(plugin)
 end
 
 -- Resolve a settings deleter before the backend uninstall purges the .koplugin
--- directory. The returned closure captures any loaded module from disk, so
--- deletePluginSettings can still run after the directory is removed.
+-- directory. The returned closure captures code KOReader has already loaded,
+-- so deletePluginSettings can still run after the directory is removed.
+--
+-- Never execute a plugin's main.lua to find its cleanup method: plugins hook
+-- KOReader at file scope, so running the file loads the plugin. A disabled
+-- plugin would come alive in this session, and an enabled one would apply its
+-- hooks twice. A plugin KOReader has not loaded gets no settings prompt, the
+-- same as in KOReader's own plugin manager.
 local function resolve_plugin_settings_deleter(pkg)
-    local dir_path = find_koplugin_dir(pkg)
-
     local inst = koreader_plugin_instance(pkg)
     if plugin_has_delete_settings(inst) then
         return function() delete_plugin_settings(inst) end
     end
 
-    local mod = load_plugin_from_disk(dir_path)
+    local mod = koreader_plugin_module(pkg)
     if plugin_has_delete_settings(mod) then
         return function() delete_plugin_settings(mod) end
     end
