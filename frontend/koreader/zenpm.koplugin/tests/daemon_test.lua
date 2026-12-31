@@ -200,6 +200,71 @@ assert(table.concat(commands, "\n"):find("rm %-rf '/mnt/us/ZenPM'"))
 assert(table.concat(commands, "\n"):find("rm %-rf '/mnt/us/%.ZenPM'"))
 assert(table.concat(commands, "\n"):find("remove /mnt/us/documents/ZenPM.sh", 1, true))
 
+-- An unchanged start runs no shell unless the backend lost its executable
+-- bit, and every daemon shares one successful uname read.
+do
+    local modes = {}
+    package.loaded["daemon"] = nil
+    package.preload["libs/libkoreader-lfs"] = function()
+        return { attributes = function(path, name)
+            local file = io.open(path, "rb")
+            if not file then return nil end
+            file:close()
+            if name == "permissions" then return modes[path] or "rw-r--r--" end
+            return { mode = "file" }
+        end }
+    end
+    local LfsDaemon = require("daemon")
+    package.preload["libs/libkoreader-lfs"] = nil
+    package.loaded["libs/libkoreader-lfs"] = nil
+
+    local bundled = os.tmpname()
+    assert(io.open(bundled, "wb")):close()
+    local unchanged = LfsDaemon:new()
+    unchanged.ensure_runtime_dirs = function() return false, nil end
+    unchanged.bundled_backend = function() return bundled end
+    unchanged.standalone_backend_dir = function() return bundled .. ".backend" end
+    unchanged.bundled_backend_version = function() return "1.2.3" end
+    unchanged.desired_marker = function() return "marker\n" end
+    unchanged.bundled_backend_companions = function() return {} end
+    unchanged.stop_standalone_backend = function() end
+    assert(unchanged:ensure_backend_files())
+    local backend = unchanged:standalone_backend()
+
+    local shell = {}
+    os.execute = function(command)
+        table.insert(shell, command)
+        return 0
+    end
+    modes[backend] = "rwxr-xr-x"
+    local still_changed, still_err = unchanged:ensure_backend_files()
+    assert(not still_changed and not still_err and #shell == 0)
+    assert(unchanged.backend_path == backend)
+    modes[backend] = "rw-r--r--"
+    unchanged:ensure_backend_files()
+    assert(#shell == 1 and shell[1]:find("chmod +x ", 1, true) and shell[1]:find(backend, 1, true))
+    os.execute = original_execute
+
+    local reads, answer = 0, ""
+    local original_popen = io.popen
+    io.popen = function()
+        reads = reads + 1
+        return { read = function() return answer end, close = function() end }
+    end
+    assert(LfsDaemon:new():uname_machine() == "") -- a failed read is tried again
+    answer = "AArch64\n"
+    assert(LfsDaemon:new():uname_machine() == "aarch64")
+    assert(LfsDaemon:new():uname_machine() == "aarch64")
+    assert(reads == 2)
+    io.popen = original_popen
+
+    os.remove(bundled)
+    os.remove(backend)
+    os.remove(unchanged:standalone_backend_dir() .. "/VERSION")
+    os.remove(unchanged:standalone_marker())
+    os.execute("rmdir " .. unchanged:standalone_backend_dir())
+end
+
 package.loaded["daemon"] = nil
 -- On Android, KOReader's device has loaded it before any plugin.
 local android = {

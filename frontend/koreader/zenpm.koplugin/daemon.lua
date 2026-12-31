@@ -36,6 +36,14 @@ local function path_exists(path)
     return false
 end
 
+-- A shell is slow on e-readers and this runs on every start: chmod only a
+-- file that lost its executable bit. The install marker cannot tell.
+local function ensure_executable(path)
+    local mode = ok_lfs and lfs.attributes(path, "permissions")
+    if type(mode) == "string" and mode:sub(3, 3) == "x" then return end
+    os.execute("chmod +x " .. Util.sh_quote(path))
+end
+
 local function command_output(cmd)
     local handle = io.popen(cmd)
     if not handle then
@@ -503,19 +511,23 @@ function Daemon:backend_not_started_error()
     return message
 end
 
--- uname output never changes within a session; cache the two reads on self.
-function Daemon:uname_kernel()
-    if self._uname_kernel == nil then
-        self._uname_kernel = command_output("uname -s 2>/dev/null"):lower()
+-- uname output never changes within a process: every daemon shares the two reads.
+local uname = {}
+local function uname_field(flag)
+    if not uname[flag] then
+        local value = command_output("uname -" .. flag .. " 2>/dev/null"):lower()
+        if value == "" then return value end
+        uname[flag] = value
     end
-    return self._uname_kernel
+    return uname[flag]
+end
+
+function Daemon:uname_kernel()
+    return uname_field("s")
 end
 
 function Daemon:uname_machine()
-    if self._uname_machine == nil then
-        self._uname_machine = command_output("uname -m 2>/dev/null"):lower()
-    end
-    return self._uname_machine
+    return uname_field("m")
 end
 
 function Daemon:host_backend_suffix()
@@ -749,9 +761,9 @@ function Daemon:ensure_backend_files()
         end
     end
     if not changed then
-        os.execute("chmod +x " .. Util.sh_quote(backend))
+        ensure_executable(backend)
         for _i, companion in ipairs(self:bundled_backend_companions(source)) do
-            os.execute("chmod +x " .. Util.sh_quote(backend_dir .. "/" .. basename(companion)))
+            ensure_executable(backend_dir .. "/" .. basename(companion))
         end
         self.backend_path = backend
         return false, nil

@@ -12,6 +12,7 @@ local update_events = {}
 local close_ok = true
 local network_connected = true
 local network_retry_callback
+local setup_calls, setup_fault, setup_logs = 0, nil, {}
 
 package.preload["i18n"] = function()
     return {
@@ -81,8 +82,12 @@ package.preload["daemon"] = function()
         new = function()
             return {
                 stop_standalone_backend = function() stopped = stopped + 1 end,
-                log_cli = function() end,
-                ensure_backend_files = function() end,
+                log_cli = function(_i, message) table.insert(setup_logs, message) end,
+                ensure_backend_files = function()
+                    setup_calls = setup_calls + 1
+                    if setup_fault == "crash" then error("disk gone") end
+                    return false, setup_fault
+                end,
                 ensure = function()
                     table.insert(update_events, "ensure")
                     return true
@@ -108,7 +113,20 @@ end
 local ZenPM = dofile(root .. "/main.lua")
 dofile = original_dofile
 ZenPM.ui = { menu = { registerToMainMenu = function() end } }
+-- Backend setup is retried by each instance until it succeeds, then left alone.
+setup_fault = "crash"
 ZenPM:init()
+setup_fault = "no backend"
+ZenPM:init()
+assert(setup_calls == 2)
+assert(setup_logs[1]:find("CLI setup crashed: ", 1, true) and setup_logs[1]:find("disk gone", 1, true))
+assert(setup_logs[2] == "CLI setup failed: no backend")
+setup_fault = nil
+ZenPM:init()
+assert(setup_calls == 3 and #setup_logs == 2) -- nothing is logged on a routine start
+setup_fault = "crash"
+ZenPM:init()
+assert(setup_calls == 3 and #setup_logs == 2)
 assert(actions.zenpm.title == "ZenPM: Open")
 assert(actions.zenpm_update_all.title == "ZenPM: Update All")
 assert(scheduled)

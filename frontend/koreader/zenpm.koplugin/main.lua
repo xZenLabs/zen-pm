@@ -53,6 +53,10 @@ local function stop_backend_on_koreader_exit()
     end
 end
 
+-- The backend files belong to the process, not to each reader or file manager:
+-- set up once, try again after a failure. Opening ZenPM repairs them anyway.
+local backend_files_ready = false
+
 local ZenPM = WidgetContainer:extend{
     name = "zenpm",
     is_doc_only = false,
@@ -83,13 +87,16 @@ function ZenPM:init()
     if Launcher.app and Launcher.app.release_when_idle then
         Launcher.get_app(self):intercept_koreader_exit()
     end
-    local daemon = Daemon:new()
-    daemon:log_cli("plugin loaded; ensuring CLI wrapper")
-    local ok, result, err = pcall(daemon.ensure_backend_files, daemon)
-    if not ok then
-        daemon:log_cli("CLI setup crashed: " .. tostring(result))
-    elseif err then
-        daemon:log_cli("CLI setup failed: " .. tostring(err))
+    if not backend_files_ready then
+        local daemon = Daemon:new()
+        local ok, result, err = pcall(daemon.ensure_backend_files, daemon)
+        if not ok then
+            daemon:log_cli("CLI setup crashed: " .. tostring(result))
+        elseif err then
+            daemon:log_cli("CLI setup failed: " .. tostring(err))
+        else
+            backend_files_ready = true
+        end
     end
     UIManager:nextTick(function()
         Launcher.open_after_restart(self)
