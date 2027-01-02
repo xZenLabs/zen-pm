@@ -18,6 +18,7 @@ import (
 // Manager wraps all repository operations.
 type Manager struct {
 	st        *state.State
+	lan       *lanFeed
 	catalogMu sync.Mutex
 }
 
@@ -26,7 +27,7 @@ type Manager struct {
 const UserAddedPriority = 100
 
 func New(st *state.State) *Manager {
-	return &Manager{st: st}
+	return &Manager{st: st, lan: loadLANFeed(st.Home)}
 }
 
 // GetState exposes the underlying state (needed by callers that only hold a Manager).
@@ -149,7 +150,7 @@ func (m *Manager) Refresh() error {
 			continue
 		}
 		log.Infof("Refreshing repo %s from %s", r.Name, r.URL)
-		entries, err := FetchCatalog(r.Name, r.URL, r.Priority, m.st.CacheDir)
+		entries, err := fetchCatalog(r.Name, r.URL, r.Priority, m.st.CacheDir, m.metadataFetcher(r.URL))
 		if err != nil {
 			log.Warnf("Repo %s: %v", r.Name, err)
 			failed[r.Name] = true
@@ -157,6 +158,11 @@ func (m *Manager) Refresh() error {
 			continue
 		}
 		log.Infof("Repo %s: %d packages", r.Name, len(entries))
+		if m.lan.matches(r.URL) && !IsReaderBackdropRepo(r.Name, r.URL) {
+			for _, entry := range entries {
+				entry.LANSource = lanSource(r)
+			}
+		}
 		refreshed++
 		all = append(all, entries...)
 	}
@@ -421,7 +427,7 @@ func toStateCatalog(entries []*CatalogEntry) []state.CatalogEntry {
 			continue
 		}
 		out = append(out, state.CatalogEntry{
-			Repo: e.Repo, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
+			Repo: e.Repo, LANSource: e.LANSource, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
 			Platforms: e.Platforms, IncompatiblePlatforms: e.IncompatiblePlatforms, Deps: e.Deps, Conflicts: e.Conflicts, InstallURL: e.InstallURL, UninstallURL: e.UninstallURL,
 			Size: e.Size, Description: e.Description, Author: e.Author, Tags: e.Tags,
 			IconURL: e.IconURL, RepoIconURL: e.RepoIconURL, Images: e.Images,
@@ -438,7 +444,7 @@ func fromStateCatalog(entries []state.CatalogEntry) []*CatalogEntry {
 	out := make([]*CatalogEntry, 0, len(entries))
 	for _, e := range entries {
 		entry := &CatalogEntry{
-			Repo: e.Repo, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
+			Repo: e.Repo, LANSource: e.LANSource, Priority: e.Priority, ID: e.ID, Name: e.Name, Version: e.Version,
 			Platforms: e.Platforms, IncompatiblePlatforms: e.IncompatiblePlatforms, Deps: e.Deps, Conflicts: e.Conflicts, InstallURL: e.InstallURL, UninstallURL: e.UninstallURL,
 			Size: e.Size, Description: e.Description, Author: e.Author, Tags: e.Tags,
 			IconURL: e.IconURL, RepoIconURL: e.RepoIconURL, Images: e.Images,

@@ -23,6 +23,7 @@ import (
 	"github.com/xZenLabs/zen-pm/internal/cabundle"
 	"github.com/xZenLabs/zen-pm/internal/httpdiag"
 	"github.com/xZenLabs/zen-pm/internal/log"
+	"github.com/xZenLabs/zen-pm/internal/repohttp"
 	"github.com/xZenLabs/zen-pm/internal/state"
 )
 
@@ -148,7 +149,7 @@ func TestPublicFetchPreservesTransportSettings(t *testing.T) {
 	}
 	standard := cabundle.Client(time.Second).Transport.(*http.Transport)
 	transport := client.Transport.(*http.Transport)
-	if transport == standard || transport.Proxy != nil || transport != publicRepoTransport() {
+	if transport == standard || transport.Proxy != nil || transport != repohttp.PublicTransport() {
 		t.Fatal("public requests must use their own shared, direct transport")
 	}
 	if transport.ForceAttemptHTTP2 != standard.ForceAttemptHTTP2 ||

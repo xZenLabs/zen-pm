@@ -727,7 +727,7 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 		} else {
 			// Auto-detect trust via manifest.json.sig signature.
 			var sigErr error
-			trust, sigErr = repo.VerifyRepoSignature(repoURL)
+			trust, sigErr = s.repos.VerifyRepoSignature(repoURL)
 			if sigErr != nil {
 				trust = "warn-unsigned"
 				log.Infof("Repo %s: %v — trust=%s", body.Name, sigErr, trust)
@@ -1622,17 +1622,17 @@ func (s *Server) handlePackageUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{"ok": true, "started": true})
 }
 
-func (s *Server) packageReleaseMetadata(id string) (string, string, string, string, []string, error) {
+func (s *Server) packageReleaseMetadata(id string) (*repo.CatalogEntry, error) {
 	catalog, err := s.repos.ReadCatalog()
 	if err != nil {
-		return "", "", "", "", nil, err
+		return nil, err
 	}
 	for _, entry := range catalog {
 		if entry.ID == id {
-			return strings.TrimSpace(entry.VersionsURL), strings.TrimSpace(entry.Source), strings.ToLower(strings.TrimSpace(entry.SourceType)), strings.TrimSpace(entry.SourceAsset), entry.SourceAssetAliases, nil
+			return entry, nil
 		}
 	}
-	return "", "", "", "", nil, fmt.Errorf("package %q not found", id)
+	return nil, fmt.Errorf("package %q not found", id)
 }
 
 func (s *Server) packageReadmeMetadata(id string) (string, string, error) {
@@ -1766,17 +1766,20 @@ func (s *Server) handlePackageReleases(w http.ResponseWriter, r *http.Request, i
 		http.Error(w, "GET required", http.StatusMethodNotAllowed)
 		return
 	}
-	versionsURL, source, sourceType, sourceAsset, sourceAssetAliases, err := s.packageReleaseMetadata(id)
+	entry, err := s.packageReleaseMetadata(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
+	source := strings.TrimSpace(entry.Source)
+	sourceType := strings.ToLower(strings.TrimSpace(entry.SourceType))
+	sourceAsset, sourceAssetAliases := strings.TrimSpace(entry.SourceAsset), entry.SourceAssetAliases
 	items := []releases.Release{}
 	directGitHub := r.URL.Query().Get("github") == "1" || r.URL.Query().Get("github") == "true"
 	if directGitHub {
 		items, err = releases.FetchGitHubReleases(source, 100)
-	} else if versionsURL != "" {
-		items, err = releases.FetchVersions(versionsURL)
+	} else if strings.TrimSpace(entry.VersionsURL) != "" {
+		items, err = s.repos.FetchVersions(r.Context(), entry)
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)

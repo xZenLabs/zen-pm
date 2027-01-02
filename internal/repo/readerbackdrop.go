@@ -240,6 +240,13 @@ func (m *Manager) FetchPackageFile(entry *CatalogEntry, rawURL string, file *os.
 // is cancelled.
 func (m *Manager) FetchPackageFileContext(ctx context.Context, entry *CatalogEntry, rawURL string, file *os.File) error {
 	if entry == nil || !IsReaderBackdropRepo(entry.Repo, "") {
+		feed, err := m.entryFeed(entry)
+		if err != nil {
+			return err
+		}
+		if feed != nil {
+			return fetchToFileHTTP(ctx, rawURL, file, feed.client(packageFetchTimeout))
+		}
 		return FetchToFileContext(ctx, rawURL, file)
 	}
 	imageURL, err := m.readerBackdropImageURL(ctx, rawURL)
